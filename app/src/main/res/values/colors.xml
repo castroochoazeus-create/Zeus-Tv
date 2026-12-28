@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Zeus TV Brand Colors -->
+    <color name="zeus_blue">#3A8DFF</color>
+    <color name="zeus_blue_dark">#2A6CCF</color>
+    <color name="zeus_on_blue">#FFFFFF</color>
+
+    <color name="zeus_accent">#FF6B35</color>
+    <color name="zeus_accent_dark">#E55A2B</color>
+    <color name="zeus_on_accent">#FFFFFF</color>
+
+    <!-- Background Colors -->
+    <color name="zeus_background">#0D0D0D</color>
+    <color name="zeus_on_background">#FFFFFF</color>
+
+    <color name="zeus_surface">#1A1A1A</color>
+    <color name="zeus_on_surface">#FFFFFF</color>
+
+    <color name="zeus_surface_variant">#2A2A2A</color>
+    <color name="zeus_on_surface_variant">#E0E0E0</color>
+
+    <!-- Media Controls -->
+    <color name="zeus_control_normal">#FFFFFF</color>
+    <color name="zeus_control_disabled">#666666</color>
+    <color name="zeus_bushed">#80FFFFFF</color>
+
+    <!-- UI Elements -->
+    <color name="zeus_button_background">#404040</color>
+
+    <!-- Status Colors -->
+    <color name="zeus_live_indicator">#FF3B30</color>
+    <color name="zeus_tv_indicator">#4CAF50</color>
+</resources>

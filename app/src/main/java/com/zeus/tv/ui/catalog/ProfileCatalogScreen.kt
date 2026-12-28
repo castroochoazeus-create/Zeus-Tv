@@ -1,0 +1,2139 @@
+package com.zeus.tv.ui.catalog
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import androidx.core.content.edit
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import coil.compose.AsyncImage
+import com.zeus.tv.R
+import com.zeus.tv.data.AppPreferences
+import com.zeus.tv.models.Category
+import com.zeus.tv.models.Profile
+import com.zeus.tv.models.Stream
+import com.zeus.tv.repository.MovieDetails
+import com.zeus.tv.repository.SeriesEpisode
+import com.zeus.tv.repository.XTREAM_SERIES_URL_PREFIX
+import com.zeus.tv.repository.ZeusRepository
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
+
+private enum class CatalogSection(val title: String) {
+    TV("TV"),
+    FEATURED("DESTACADOS"),
+    MOVIES("PELICULA"),
+    SERIES("SERIES"),
+    KIDS("KIDS"),
+    ANIME("ANIME"),
+    EXPLORAR("EXPLORAR"),
+    FAVORITES("FAVORITOS"),
+    SEARCH("BUSCAR")
+}
+
+@Composable
+fun ProfileCatalogScreen(
+    profile: Profile,
+    repository: ZeusRepository,
+    preferences: SharedPreferences,
+    userAgent: String,
+    onBack: () -> Unit,
+    onUserAgentChanged: (String) -> Unit,
+    onAppearanceChanged: (Boolean) -> Unit,
+    onProfileUpdated: (Profile) -> Unit
+) {
+    val streams by repository.getStreamsByProfile(profile.id).collectAsState(initial = emptyList())
+    val categories by repository.getCategoriesByProfile(profile.id).collectAsState(initial = emptyList())
+    val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val wifiStatus by produceState(
+        initialValue = WifiStatus(connected = false, signalLevel = null),
+        context
+    ) {
+        while (true) {
+            value = readWifiStatus(context)
+            delay(10.seconds)
+        }
+    }
+    val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+    var currentTime by remember { mutableStateOf(timeFormatter.format(Date())) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
+    var showLiveLogos by remember(preferences) {
+        mutableStateOf(AppPreferences.showLiveLogos(preferences))
+    }
+    var hiddenTvCategoryIds by remember(preferences, profile.id) {
+        mutableStateOf(AppPreferences.hiddenTvCategoryIds(preferences, profile.id))
+    }
+    var bufferMode by remember(preferences) {
+        mutableStateOf(AppPreferences.playbackBufferMode(preferences))
+    }
+    var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(timeFormatter) {
+        while (true) {
+            currentTime = timeFormatter.format(Date())
+            delay(15.seconds)
+        }
+    }
+
+    val favoritesPreferences = remember(context) {
+        context.getSharedPreferences("zeus_tv_favorites", Context.MODE_PRIVATE)
+    }
+    val favoritesKey = "profile_${profile.id}"
+    var favoriteIds by remember(favoritesPreferences, favoritesKey) {
+        mutableStateOf(
+            favoritesPreferences.getStringSet(favoritesKey, emptySet()).orEmpty().toSet()
+        )
+    }
+
+    val lastStatePreferences = remember(context) {
+        context.getSharedPreferences("zeus_tv_last_state", Context.MODE_PRIVATE)
+    }
+    val lastStreamKey = "last_stream_profile_${profile.id}"
+    val lastCategoryKey = "last_category_profile_${profile.id}"
+
+    var selectedSectionName by rememberSaveable(profile.id) {
+        mutableStateOf(CatalogSection.TV.name)
+    }
+    var selectedStreamId by rememberSaveable(profile.id) {
+        val saved = lastStatePreferences.getLong(lastStreamKey, -1L)
+        mutableStateOf<Long?>(if (saved != -1L) saved else null)
+    }
+    var selectedCategoryId by rememberSaveable(profile.id) {
+        val saved = lastStatePreferences.getLong(lastCategoryKey, -1L)
+        mutableStateOf<Long?>(if (saved != -1L) saved else null)
+    }
+    var playingStream by remember { mutableStateOf<Stream?>(null) }
+    var selectedDetails by remember { mutableStateOf<Stream?>(null) }
+    var seriesEpisodes by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var isLoadingEpisodes by remember { mutableStateOf(false) }
+    var seriesError by remember { mutableStateOf<String?>(null) }
+    var movieDetails by remember { mutableStateOf<MovieDetails?>(null) }
+    var isLoadingMovieDetails by remember { mutableStateOf(false) }
+    var movieDetailsError by remember { mutableStateOf<String?>(null) }
+    var movieDetailsRetry by remember { mutableStateOf(0) }
+    var isLoading by remember(profile.id) { mutableStateOf(false) }
+    var errorMessage by remember(profile.id) { mutableStateOf<String?>(null) }
+
+    fun saveLastState(streamId: Long?, categoryId: Long?) {
+        lastStatePreferences.edit {
+            if (streamId != null) putLong(lastStreamKey, streamId)
+            if (categoryId != null && categoryId != 0L) putLong(lastCategoryKey, categoryId)
+        }
+    }
+
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isSearchMode by rememberSaveable { mutableStateOf(false) }
+
+    val selectedSection = CatalogSection.entries.firstOrNull { it.name == selectedSectionName } ?: CatalogSection.TV
+
+    LaunchedEffect(selectedSection) {
+        selectedCategoryId = null
+    }
+
+    suspend fun refreshCatalog() {
+        isLoading = true
+        errorMessage = null
+        try {
+            repository.refreshCatalog(profile)
+        } catch (_: IOException) {
+            errorMessage = "No se pudo conectar con el proveedor. Revisa la conexión y los datos del perfil."
+        } catch (_: SerializationException) {
+            errorMessage = "El proveedor devolvió un catálogo con un formato no válido."
+        } catch (_: IllegalArgumentException) {
+            errorMessage = "Revisa la URL y las credenciales de este perfil."
+        } finally {
+            isLoading = false
+        }
+    }
+
+    suspend fun loadSeriesEpisodes(series: Stream) {
+        isLoadingEpisodes = true
+        seriesError = null
+        seriesEpisodes = emptyList()
+        try {
+            seriesEpisodes = repository.getSeriesEpisodes(profile, series)
+        } catch (_: IOException) {
+            seriesError = "No se pudieron cargar los episodios. Revisa la conexión con el proveedor."
+        } catch (_: SerializationException) {
+            seriesError = "El proveedor devolvió episodios con un formato no válido."
+        } catch (_: IllegalArgumentException) {
+            seriesError = "No se pudo identificar esta serie en el proveedor."
+        } finally {
+            isLoadingEpisodes = false
+        }
+    }
+
+    LaunchedEffect(selectedDetails?.streamId, movieDetailsRetry) {
+        try {
+            val movie = selectedDetails?.takeIf(Stream::isMovie)
+            if (movie == null) {
+                movieDetails = null
+                movieDetailsError = null
+                isLoadingMovieDetails = false
+                return@LaunchedEffect
+            }
+            isLoadingMovieDetails = true
+            movieDetailsError = null
+            movieDetails = repository.getMovieDetails(profile, movie)
+        } catch (_: Throwable) {
+            movieDetailsError = "No se pudo cargar la información de la película."
+        } finally {
+            isLoadingMovieDetails = false
+        }
+    }
+
+    val liveStreams = remember(streams) { streams.filter(Stream::isLive) }
+    val liveCategories = remember(categories, liveStreams, profile.id) {
+        val liveCategoryIds = liveStreams.map(Stream::categoryId).toSet()
+        val matchingCategories = categories.filter { it.categoryId in liveCategoryIds }
+        if (matchingCategories.isNotEmpty()) {
+            matchingCategories
+        } else {
+            liveStreams.map(Stream::categoryId).distinct().mapIndexed { index, categoryId ->
+                Category(
+                    categoryId = categoryId,
+                    profileId = profile.id,
+                    name = if (categoryId == 0L) "General" else "Categoría ${index + 1}",
+                    order = index
+                )
+            }
+        }
+    }
+    val visibleStreams = remember(streams, hiddenTvCategoryIds) {
+        if (hiddenTvCategoryIds.isEmpty()) {
+            streams
+        } else {
+            streams.filter { stream ->
+                val isTvStream = stream.isLive || (!stream.isMovie && !stream.isSeries)
+                !isTvStream || stream.categoryId !in hiddenTvCategoryIds
+            }
+        }
+    }
+
+    val baseSectionStreams = when (selectedSection) {
+        CatalogSection.TV -> visibleStreams.filter { it.isLive || (!it.isMovie && !it.isSeries) }
+        CatalogSection.FEATURED -> visibleStreams
+            .filter { it.isMovie || it.isSeries || it.rating != null || it.lastWatched > 0 }
+            .sortedWith(compareByDescending<Stream> { it.rating ?: 0f }.thenByDescending { it.lastWatched })
+            .ifEmpty { visibleStreams }
+        CatalogSection.MOVIES -> visibleStreams.filter { it.isMovie && !it.isSeries }
+        CatalogSection.SERIES -> visibleStreams.filter { it.isSeries }
+        CatalogSection.KIDS -> visibleStreams.filter { stream ->
+            KIDS_KEYWORDS.any { keyword -> stream.title.contains(keyword, ignoreCase = true) }
+        }
+        CatalogSection.ANIME -> visibleStreams.filter { stream ->
+            ANIME_KEYWORDS.any { keyword -> stream.title.contains(keyword, ignoreCase = true) }
+        }
+        CatalogSection.FAVORITES -> visibleStreams.filter { it.streamId.toString() in favoriteIds }
+        CatalogSection.EXPLORAR -> visibleStreams
+        CatalogSection.SEARCH -> visibleStreams
+    }
+
+    val sectionStreams = remember(baseSectionStreams, searchQuery) {
+        if (searchQuery.isBlank()) {
+            baseSectionStreams
+        } else {
+            baseSectionStreams.filter { it.title.contains(searchQuery, ignoreCase = true) }
+        }
+    }
+
+    val activePreviewStream = remember(sectionStreams, selectedStreamId) {
+        sectionStreams.firstOrNull { it.streamId == selectedStreamId } ?: sectionStreams.firstOrNull()
+    }
+
+    val previewPlayer = remember(profile.id, userAgent, bufferMode) {
+        createMediaPlayer(context, userAgent, bufferMode)
+    }
+
+    DisposableEffect(previewPlayer) {
+        onDispose {
+            previewPlayer.release()
+        }
+    }
+
+    var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(
+        enabled = playingStream == null && selectedDetails == null &&
+            !showSettingsScreen && !showNotificationsDialog
+    ) {
+        if (isSearchMode) {
+            isSearchMode = false
+            searchQuery = ""
+        } else if (selectedSection != CatalogSection.TV) {
+            selectedSectionName = CatalogSection.TV.name
+        } else {
+            showExitConfirmation = true
+        }
+    }
+
+    if (showExitConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmation = false },
+            title = { Text("Salir de Zeus TV") },
+            text = { Text("¿Estás seguro de que deseas salir de la aplicación?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    (context as? android.app.Activity)?.finish()
+                }) {
+                    Text("Salir")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitConfirmation = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(
+        profile.id,
+        profile.serverUrl,
+        profile.username,
+        profile.password,
+        profile.providerId
+    ) {
+        refreshCatalog()
+    }
+
+    fun selectStream(stream: Stream) {
+        selectedStreamId = stream.streamId
+        if (stream.categoryId != 0L) {
+            selectedCategoryId = stream.categoryId
+        }
+        saveLastState(stream.streamId, stream.categoryId.takeIf { it != 0L } ?: selectedCategoryId)
+        if (stream.isMovie || stream.isSeries) {
+            selectedDetails = stream
+            movieDetails = null
+            movieDetailsError = null
+            isLoadingMovieDetails = false
+            seriesEpisodes = emptyList()
+            seriesError = null
+            if (stream.isSeries && stream.streamUrl.startsWith(XTREAM_SERIES_URL_PREFIX)) {
+                coroutineScope.launch { loadSeriesEpisodes(stream) }
+            }
+        } else {
+            playingStream = stream
+        }
+    }
+
+    fun toggleFavorite(stream: Stream) {
+        val streamId = stream.streamId.toString()
+        val updated = if (streamId in favoriteIds) favoriteIds - streamId else favoriteIds + streamId
+        favoriteIds = updated
+        favoritesPreferences.edit { putStringSet(favoritesKey, updated) }
+    }
+
+    val activePlayback = playingStream
+    val activeDetails = selectedDetails
+
+    LaunchedEffect(activePlayback, activeDetails, showSettingsScreen, showNotificationsDialog) {
+        if (activePlayback != null || activeDetails != null || showSettingsScreen || showNotificationsDialog) {
+            previewPlayer.pause()
+        } else {
+            if (activePreviewStream != null) {
+                previewPlayer.playWhenReady = true
+            }
+        }
+    }
+
+    LaunchedEffect(activePreviewStream?.streamId) {
+        val streamToPlay = activePreviewStream
+        if (streamToPlay != null && activePlayback == null && activeDetails == null) {
+            previewPlayer.stop()
+            previewPlayer.clearMediaItems()
+            val mediaItem = MediaItem.fromUri(streamToPlay.streamUrl)
+            previewPlayer.setMediaItem(mediaItem)
+            previewPlayer.prepare()
+            previewPlayer.playWhenReady = true
+        } else if (streamToPlay == null) {
+            previewPlayer.stop()
+            previewPlayer.clearMediaItems()
+        }
+    }
+
+    val isMediaLibrarySection = selectedSection == CatalogSection.MOVIES ||
+        selectedSection == CatalogSection.SERIES ||
+        selectedSection == CatalogSection.EXPLORAR
+
+    if (activePlayback != null) {
+        StreamPlaybackScreen(
+            stream = activePlayback,
+            streams = visibleStreams.filter(Stream::isLive),
+            categories = liveCategories,
+            userAgent = userAgent,
+            bufferMode = bufferMode,
+            onBack = { playingStream = null },
+            onStreamSelected = { newStream ->
+                selectedStreamId = newStream.streamId
+                if (newStream.categoryId != 0L) {
+                    selectedCategoryId = newStream.categoryId
+                }
+                saveLastState(newStream.streamId, newStream.categoryId.takeIf { it != 0L } ?: selectedCategoryId)
+                playingStream = newStream
+            }
+        )
+    } else if (activeDetails != null) {
+        MediaDetailsScreen(
+            stream = activeDetails,
+            episodes = seriesEpisodes,
+            isLoadingEpisodes = isLoadingEpisodes,
+            episodeError = seriesError,
+            movieDetails = movieDetails,
+            isLoadingMovieDetails = isLoadingMovieDetails,
+            movieDetailsError = movieDetailsError,
+            relatedStreams = streams.asSequence()
+                .filter { it.streamId != activeDetails.streamId }
+                .filter { if (activeDetails.isMovie) it.isMovie else it.isSeries }
+                .distinctBy { it.streamId }
+                .sortedBy { if (it.categoryId == activeDetails.categoryId) 0 else 1 }
+                .take(12)
+                .toList(),
+            isFavorite = activeDetails.streamId.toString() in favoriteIds,
+            userAgent = userAgent,
+            bufferMode = bufferMode,
+            onBack = {
+                selectedDetails = null
+                movieDetails = null
+                movieDetailsError = null
+                isLoadingMovieDetails = false
+                seriesEpisodes = emptyList()
+                seriesError = null
+            },
+            onRetryEpisodes = { coroutineScope.launch { loadSeriesEpisodes(activeDetails) } },
+            onRetryMovieDetails = { movieDetailsRetry += 1 },
+            onFavoriteToggle = { toggleFavorite(activeDetails) },
+            onRelatedSelected = { selectStream(it) }
+        )
+    } else if (showSettingsScreen) {
+        com.zeus.tv.ui.settings.SettingsScreen(
+            profile = profile,
+            repository = repository,
+            preferences = preferences,
+            userAgent = userAgent,
+            showLiveLogos = showLiveLogos,
+            tvStreams = liveStreams,
+            tvCategories = liveCategories,
+            hiddenTvCategoryIds = hiddenTvCategoryIds,
+            bufferMode = bufferMode,
+            onBack = { showSettingsScreen = false },
+            onUserAgentChanged = onUserAgentChanged,
+            onAppearanceChanged = onAppearanceChanged,
+            onLiveLogosChanged = { enabled ->
+                showLiveLogos = enabled
+                preferences.edit { putBoolean(AppPreferences.KEY_SHOW_LIVE_LOGOS, enabled) }
+            },
+            onHiddenTvCategoriesChanged = { hiddenIds ->
+                hiddenTvCategoryIds = hiddenIds
+                AppPreferences.saveHiddenTvCategoryIds(preferences, profile.id, hiddenIds)
+            },
+            onBufferModeChanged = { selectedMode ->
+                bufferMode = selectedMode
+                preferences.edit {
+                    putString(AppPreferences.KEY_PLAYBACK_BUFFER_MODE, selectedMode.preferenceValue)
+                }
+            },
+            onProfileUpdated = onProfileUpdated,
+            onProfileDeleted = onBack
+        )
+    } else if (selectedSection == CatalogSection.FEATURED) {
+        FeaturedContentScreen(
+            streams = sectionStreams,
+            onSelectStream = { selectStream(it) },
+            onRefresh = { coroutineScope.launch { refreshCatalog() } }
+        )
+    } else if (isMediaLibrarySection) {
+        val contentCategories = sectionStreams
+            .map(Stream::categoryId)
+            .distinct()
+            .mapIndexed { index, categoryId ->
+                categories.firstOrNull { it.categoryId == categoryId } ?: Category(
+                    categoryId = categoryId,
+                    profileId = profile.id,
+                    name = if (categoryId == 0L) "Sin categoría" else "Categoría ${index + 1}",
+                    order = index
+                )
+            }
+            .sortedBy(Category::order)
+
+        MediaLibraryScreen(
+            section = selectedSection,
+            streams = sectionStreams,
+            categories = contentCategories,
+            selectedCategoryId = selectedCategoryId,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            onCategorySelected = { selectedCategoryId = it },
+            onSelectStream = { selectStream(it) },
+            onRefresh = { coroutineScope.launch { refreshCatalog() } }
+        )
+    } else {
+        AnimatedBackground {
+            var isPlayerFocused by remember { mutableStateOf(false) }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = 95.dp,
+                            end = 20.dp,
+                            top = 14.dp,
+                            bottom = 14.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TopHeaderBar(
+                        isSearchMode = isSearchMode,
+                        searchQuery = searchQuery,
+                        onSearchQueryChanged = { searchQuery = it },
+                        onToggleSearch = {
+                            isSearchMode = !isSearchMode
+                            if (isSearchMode) {
+                                selectedSectionName = CatalogSection.SEARCH.name
+                            } else {
+                                searchQuery = ""
+                            }
+                        },
+                        wifiStatus = wifiStatus,
+                        currentTime = currentTime,
+                        onProfileClick = onBack,
+                        onNotificationsClick = { showNotificationsDialog = true },
+                        onSettingsClick = { showSettingsScreen = true }
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(top = 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        CenterPlayerPreviewBox(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(360.dp)
+                                .onFocusChanged { isPlayerFocused = it.hasFocus || it.isFocused },
+                            activeStream = activePreviewStream,
+                            player = previewPlayer,
+                            showLiveLogo = showLiveLogos,
+                            isLoading = isLoading,
+                            errorMessage = errorMessage,
+                            onPlayStream = { stream ->
+                                selectStream(stream)
+                            },
+                            onRefresh = { coroutineScope.launch { refreshCatalog() } }
+                        )
+
+                        RightChannelListSidebar(
+                            modifier = Modifier
+                                .width(250.dp)
+                                .fillMaxHeight(),
+                            sectionTitle = selectedSection.title,
+                            streams = sectionStreams,
+                            selectedStreamId = activePreviewStream?.streamId,
+                            favoriteIds = favoriteIds,
+                            showLiveLogos = showLiveLogos,
+                            isLoading = isLoading,
+                            errorMessage = errorMessage,
+                            onStreamFocused = { stream ->
+                                if (selectedStreamId != stream.streamId) {
+                                    selectedStreamId = stream.streamId
+                                    saveLastState(stream.streamId, stream.categoryId.takeIf { it != 0L })
+                                }
+                            },
+                            onStreamSelected = { stream ->
+                                selectStream(stream)
+                            },
+                            onFavoriteToggle = { stream ->
+                                toggleFavorite(stream)
+                            },
+                            onRefresh = { coroutineScope.launch { refreshCatalog() } }
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .align(Alignment.CenterStart)
+                        .zIndex(1f)
+                ) {
+                    LeftNavSidebar(
+                        selectedSection = selectedSection,
+                        onSectionSelected = { section ->
+                            selectedSectionName = section.name
+                            if (section != CatalogSection.SEARCH) {
+                                isSearchMode = false
+                                searchQuery = ""
+                            }
+                        },
+                        isCollapsed = isPlayerFocused
+                    )
+                }
+            }
+        }
+
+        if (showNotificationsDialog) {
+            AlertDialog(
+                onDismissRequest = { showNotificationsDialog = false },
+                title = { Text("Notificaciones") },
+                text = {
+                    Text(
+                        "Los avisos del servidor aún no están conectados. Aquí aparecerán únicamente las " +
+                            "actualizaciones de la app, las nuevas películas o series y el vencimiento de la cuenta IPTV."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showNotificationsDialog = false }) {
+                        Text("Cerrar")
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeftNavSidebar(
+    selectedSection: CatalogSection,
+    onSectionSelected: (CatalogSection) -> Unit,
+    isCollapsed: Boolean = false
+) {
+    Surface(
+        modifier = Modifier
+            .width(if (isCollapsed) 78.dp else 190.dp)
+            .fillMaxHeight(),
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 18.dp, horizontal = if (isCollapsed) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.Top
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (isCollapsed) 0.dp else 8.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isCollapsed) Arrangement.Center else Arrangement.Start
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.logo_header),
+                    contentDescription = stringResource(id = R.string.app_name),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .height(if (isCollapsed) 28.dp else 36.dp)
+                        .width(if (isCollapsed) 58.dp else 124.dp)
+                )
+            }
+
+            val mainSections = listOf(
+                CatalogSection.TV to NavIconType.TV,
+                CatalogSection.FEATURED to NavIconType.DESTACADOS,
+                CatalogSection.MOVIES to NavIconType.PELICULA,
+                CatalogSection.SERIES to NavIconType.SERIES,
+                CatalogSection.KIDS to NavIconType.KIDS,
+                CatalogSection.ANIME to NavIconType.ANIME,
+                CatalogSection.EXPLORAR to NavIconType.EXPLORAR
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                mainSections.forEach { item ->
+                    NavDrawerItem(
+                        title = item.first.title,
+                        iconType = item.second,
+                        isSelected = selectedSection == item.first,
+                        onClick = { onSectionSelected(item.first) },
+                        isCollapsed = isCollapsed
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavDrawerItem(
+    title: String,
+    iconType: NavIconType,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    isCollapsed: Boolean = false
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val backgroundColor = if (isFocused) Color(0xFF1E6AFF) else Color.Transparent
+
+    val textColor = when {
+        isSelected -> Color.White
+        isFocused -> Color.White
+        else -> Color(0xFF94A3B8)
+    }
+
+    val iconTint = when {
+        isSelected -> Color.White
+        isFocused -> Color(0xFF38BDF8)
+        else -> Color(0xFF94A3B8)
+    }
+
+    val borderModifier = if (isFocused) {
+        Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(backgroundColor)
+            .then(borderModifier)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (isCollapsed) 0.dp else 12.dp),
+        contentAlignment = if (isCollapsed) Alignment.Center else Alignment.CenterStart
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NavIconView(icon = iconType, tint = iconTint, sizeDp = 18)
+            if (!isCollapsed) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavIconButton(
+    iconType: NavIconType,
+    contentDescription: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    sizeDp: Int = 36
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bg = when {
+        isSelected -> Color(0xFF1E6AFF)
+        isFocused -> Color(0x661E6AFF)
+        else -> Color.Transparent
+    }
+
+    val border = if (isFocused && !isSelected) {
+        Modifier.border(1.5.dp, Color(0xFF38BDF8), CircleShape)
+    } else Modifier
+
+    val iconTint = when {
+        isSelected || isFocused -> Color.White
+        else -> Color(0xFFE2E8F0)
+    }
+
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .then(border)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        NavIconView(
+            icon = iconType,
+            tint = iconTint,
+            sizeDp = 22
+        )
+    }
+}
+
+@Composable
+private fun TopHeaderBar(
+    isSearchMode: Boolean,
+    searchQuery: String,
+    onSearchQueryChanged: (String) -> Unit,
+    onToggleSearch: () -> Unit,
+    wifiStatus: WifiStatus,
+    currentTime: String,
+    onProfileClick: () -> Unit,
+    onNotificationsClick: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isSearchMode) {
+            Spacer(modifier = Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .width(280.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF161C27))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavIconView(icon = NavIconType.SEARCH, tint = Color(0xFF94A3B8), sizeDp = 16)
+                Spacer(modifier = Modifier.width(8.dp))
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChanged,
+                    textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                    singleLine = true,
+                    cursorBrush = SolidColor(Color(0xFF1E6AFF)),
+                    modifier = Modifier.weight(1f)
+                ) { innerTextField ->
+                    if (searchQuery.isEmpty()) {
+                        Text("Buscar canal o película…", color = Color(0xFF64748B), fontSize = 13.sp)
+                    }
+                    innerTextField()
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HeaderIconButton(
+                icon = HeaderIcon.SEARCH,
+                contentDescription = "Buscar",
+                onClick = onToggleSearch
+            )
+            HeaderIconButton(
+                icon = HeaderIcon.FILTER,
+                contentDescription = "Filtro de señal",
+                onClick = {}
+            )
+            HeaderIconButton(
+                icon = HeaderIcon.PROFILE,
+                contentDescription = "Perfil",
+                onClick = onProfileClick
+            )
+            HeaderIconButton(
+                icon = HeaderIcon.NOTIFICATIONS,
+                contentDescription = "Notificaciones",
+                onClick = onNotificationsClick
+            )
+            WifiIndicator(status = wifiStatus)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(start = 4.dp)
+            ) {
+                HeaderIconView(
+                    icon = HeaderIcon.CLOCK,
+                    tint = Color(0xFFCBD5E1)
+                )
+                Text(
+                    text = currentTime,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = Color.White
+                )
+            }
+            HeaderIconButton(
+                icon = HeaderIcon.SETTINGS,
+                contentDescription = "Ajustes",
+                onClick = onSettingsClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun CenterPlayerPreviewBox(
+    modifier: Modifier = Modifier,
+    activeStream: Stream?,
+    player: ExoPlayer?,
+    showLiveLogo: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onPlayStream: (Stream) -> Unit,
+    onRefresh: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var hasError by remember { mutableStateOf(false) }
+
+    val borderModifier = if (isFocused) {
+        Modifier.border(3.5.dp, Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+    } else {
+        Modifier.border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+    }
+
+    val containerColor = if (isFocused) Color(0xFF1A2234) else Color(0xFF111622)
+
+    DisposableEffect(player, activeStream?.streamId) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = (playbackState == Player.STATE_BUFFERING)
+                if (playbackState == Player.STATE_READY) {
+                    hasError = false
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                hasError = true
+                isBuffering = false
+            }
+        }
+        player?.addListener(listener)
+        onDispose {
+            player?.removeListener(listener)
+        }
+    }
+
+    Card(
+        onClick = {
+            if (activeStream != null) {
+                onPlayStream(activeStream)
+            } else if (!isLoading) {
+                onRefresh()
+            }
+        },
+        modifier = modifier
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
+            .then(borderModifier),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (activeStream != null && player != null && !hasError) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        createPlayerView(viewContext, player, showControls = false)
+                    },
+                    update = { playerView ->
+                        playerView.player = player
+                    }
+                )
+            } else {
+                val poster = activeStream?.thumbnail ?: activeStream?.logo
+                if (!poster.isNullOrBlank()) {
+                    AsyncImage(
+                        model = poster,
+                        contentDescription = activeStream?.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xBB0A0D14))
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(id = R.drawable.banner),
+                        contentDescription = stringResource(id = R.string.app_name),
+                        contentScale = ContentScale.Fit,
+                        alpha = 0.22f,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xAA0A0D14))
+                    )
+                }
+            }
+
+            if (isBuffering && activeStream != null && !hasError) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Color(0xFF38BDF8))
+                }
+            }
+
+            if (activeStream != null && showLiveLogo && !activeStream.logo.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .background(Color(0xAA000000), CircleShape)
+                        .padding(6.dp)
+                ) {
+                    AsyncImage(
+                        model = activeStream.logo,
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp).clip(CircleShape)
+                    )
+                }
+            }
+
+            if (activeStream == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when {
+                            isLoading -> {
+                                CircularProgressIndicator(color = Color(0xFF1E6AFF))
+                                Text(
+                                    text = "Cargando canales...",
+                                    color = Color(0xFFCBD5E1),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            errorMessage != null -> {
+                                NavIconView(icon = NavIconType.TV, tint = Color(0xFF64748B), sizeDp = 44)
+                                Text(
+                                    text = errorMessage,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                TextButton(onClick = onRefresh) {
+                                    Text("Reintentar")
+                                }
+                            }
+                            else -> {
+                                NavIconView(icon = NavIconType.TV, tint = Color(0xFF64748B), sizeDp = 48)
+                                Text(
+                                    text = "Selecciona un canal para comenzar",
+                                    color = Color(0xFF94A3B8),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeStream != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color(0xDD0A0D14))
+                            )
+                        )
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (activeStream.isLive) "#EN VIVO" else "#CONTENIDO",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color(0xFF38BDF8),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Text(
+                                text = activeStream.title,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        FullscreenPlayButton(onClick = { onPlayStream(activeStream) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenPlayButton(onClick: () -> Unit) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bg = if (isFocused) Color(0xFF1E6AFF) else Color(0xCC0F172A)
+    val border = if (isFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp)) else Modifier
+
+    Box(
+        modifier = Modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(bg)
+            .then(border)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            NavIconView(icon = NavIconType.EXPAND, tint = Color.White, sizeDp = 15)
+            Text(
+                text = "Reproducir",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                ),
+                color = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun RightChannelListSidebar(
+    modifier: Modifier = Modifier,
+    sectionTitle: String,
+    streams: List<Stream>,
+    selectedStreamId: Long?,
+    favoriteIds: Set<String>,
+    showLiveLogos: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onStreamFocused: (Stream) -> Unit,
+    onStreamSelected: (Stream) -> Unit,
+    onFavoriteToggle: (Stream) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Surface(
+        modifier = modifier.clip(RoundedCornerShape(16.dp)),
+        color = Color.Transparent
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 12.dp, horizontal = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    ),
+                    color = Color.White
+                )
+                Text(
+                    text = "${streams.size} elementos",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF64748B)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            when {
+                isLoading && streams.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color(0xFF1E6AFF))
+                    }
+                }
+                errorMessage != null && streams.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Text(errorMessage, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                            TextButton(onClick = onRefresh) { Text("Reintentar") }
+                        }
+                    }
+                }
+                streams.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("No hay elementos disponibles", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                            TextButton(onClick = onRefresh) { Text("Actualizar") }
+                        }
+                    }
+                }
+                else -> {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(streams, key = Stream::streamId) { stream ->
+                                TvChannelCard(
+                                    stream = stream,
+                                    isSelected = stream.streamId == selectedStreamId,
+                                    isFavorite = stream.streamId.toString() in favoriteIds,
+                                    showLogo = showLiveLogos,
+                                    onFocused = { onStreamFocused(stream) },
+                                    onSelected = { onStreamSelected(stream) },
+                                    onFavoriteToggle = { onFavoriteToggle(stream) }
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 2.dp)
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xAA0F141E)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            NavIconView(icon = NavIconType.DOWN_ARROW, tint = Color(0xFF94A3B8), sizeDp = 12)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvChannelCard(
+    stream: Stream,
+    isSelected: Boolean,
+    isFavorite: Boolean,
+    showLogo: Boolean,
+    onFocused: () -> Unit,
+    onSelected: () -> Unit,
+    onFavoriteToggle: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bg = if (isFocused) Color(0xFF1E6AFF) else Color.Transparent
+    val border = if (isFocused) {
+        Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .then(border)
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused && !isSelected) {
+                    onFocused()
+                }
+            }
+            .clickable(onClick = onSelected)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (showLogo && (!stream.logo.isNullOrBlank() || !stream.thumbnail.isNullOrBlank())) {
+                    AsyncImage(
+                        model = stream.logo ?: stream.thumbnail,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1E293B)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stream.title.take(2).uppercase(),
+                            color = Color(0xFF38BDF8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Text(
+                    text = stream.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onFavoriteToggle),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isFavorite) "★" else "☆",
+                    color = if (isFavorite) Color(0xFFF59E0B) else Color(0xFF64748B),
+                    fontSize = 14.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaLibraryScreen(
+    section: CatalogSection,
+    streams: List<Stream>,
+    categories: List<Category>,
+    selectedCategoryId: Long?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onCategorySelected: (Long?) -> Unit,
+    onSelectStream: (Stream) -> Unit,
+    onRefresh: () -> Unit
+) {
+    val filteredStreams = selectedCategoryId?.let { categoryId ->
+        streams.filter { it.categoryId == categoryId }
+    } ?: streams
+    var focusedStream by remember(section, selectedCategoryId) { mutableStateOf<Stream?>(null) }
+    val backdropSources = remember(focusedStream?.streamId, focusedStream?.thumbnail, focusedStream?.logo) {
+        listOfNotNull(focusedStream?.thumbnail, focusedStream?.logo)
+            .map { it.trim() }
+            .filter(String::isNotEmpty)
+            .distinct()
+    }
+    var failedBackdropSources by remember(backdropSources) { mutableStateOf(emptySet<String>()) }
+    val backdropSource = backdropSources.firstOrNull { it !in failedBackdropSources }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0A0D14)) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            backdropSource?.let { source ->
+                AsyncImage(
+                    model = source,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = { failedBackdropSources = failedBackdropSources + source }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB80A0D14))
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (errorMessage != null) {
+                    Text(errorMessage, color = MaterialTheme.colorScheme.error)
+                    if (streams.isEmpty()) Button(onClick = onRefresh) { Text("Reintentar") }
+                }
+
+                when {
+                    isLoading && streams.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Color(0xFF1E6AFF))
+                        }
+                    }
+                    streams.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No hay contenidos en esta sección.", color = Color(0xFF94A3B8))
+                        }
+                    }
+                    else -> {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "all_categories") {
+                                ContentCategoryCard(
+                                    name = "Todas",
+                                    count = streams.size,
+                                    selected = selectedCategoryId == null,
+                                    onClick = { onCategorySelected(null) }
+                                )
+                            }
+                            items(categories, key = Category::categoryId) { category ->
+                                ContentCategoryCard(
+                                    name = category.name,
+                                    count = streams.count { it.categoryId == category.categoryId },
+                                    selected = selectedCategoryId == category.categoryId,
+                                    onClick = { onCategorySelected(category.categoryId) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${filteredStreams.size} títulos",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color(0xFF94A3B8)
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 120.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            gridItems(filteredStreams, key = Stream::streamId) { stream ->
+                                TvPosterCard(
+                                    stream = stream,
+                                    onClick = { onSelectStream(stream) },
+                                    onCardFocusChanged = { focused, hasFocus ->
+                                        if (hasFocus) {
+                                            focusedStream = focused
+                                        } else if (focusedStream?.streamId == focused.streamId) {
+                                            focusedStream = null
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContentCategoryCard(
+    name: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier
+            .width(135.dp)
+            .height(54.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .then(
+                if (isFocused) Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
+                else Modifier
+            ),
+        onClick = onClick,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isFocused) Color(0xFF1E6AFF) else Color.Transparent
+        ),
+        elevation = CardDefaults.cardElevation(0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                name,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "$count títulos",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selected) Color.White.copy(alpha = 0.8f) else Color(0xFF64748B)
+            )
+        }
+    }
+}
+
+
+internal enum class NavIconType {
+    TV,
+    DESTACADOS,
+    PELICULA,
+    SERIES,
+    KIDS,
+    ANIME,
+    EXPLORAR,
+    GRID,
+    STAR,
+    SEARCH,
+    FILTER,
+    EXPAND,
+    DOWN_ARROW
+}
+
+@Composable
+internal fun NavIconView(
+    icon: NavIconType,
+    tint: Color,
+    sizeDp: Int = 18
+) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+            val stroke = Stroke(width = 2f, cap = StrokeCap.Round)
+            when (icon) {
+                NavIconType.TV -> {
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(2f, 4f),
+                        size = Size(20f, 13f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f),
+                        style = stroke
+                    )
+                    drawLine(tint, Offset(8f, 20f), Offset(16f, 20f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(12f, 17f), Offset(12f, 20f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                NavIconType.DESTACADOS -> {
+                    val star = Path().apply {
+                        moveTo(12f, 2f)
+                        lineTo(15f, 9f)
+                        lineTo(22f, 9f)
+                        lineTo(16.5f, 13.5f)
+                        lineTo(18.5f, 21f)
+                        lineTo(12f, 16.5f)
+                        lineTo(5.5f, 21f)
+                        lineTo(7.5f, 13.5f)
+                        lineTo(2f, 9f)
+                        lineTo(9f, 9f)
+                        close()
+                    }
+                    drawPath(star, color = tint, style = stroke)
+                }
+                NavIconType.PELICULA -> {
+                    drawRect(color = tint, topLeft = Offset(3f, 4f), size = Size(18f, 16f), style = stroke)
+                    drawLine(tint, Offset(3f, 9f), Offset(21f, 9f), strokeWidth = 1.8f)
+                    drawLine(tint, Offset(8f, 4f), Offset(8f, 9f), strokeWidth = 1.8f)
+                    drawLine(tint, Offset(14f, 4f), Offset(14f, 9f), strokeWidth = 1.8f)
+                }
+                NavIconType.SERIES -> {
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(4f, 7f),
+                        size = Size(16f, 13f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f),
+                        style = stroke
+                    )
+                    drawLine(tint, Offset(6f, 4f), Offset(18f, 4f), strokeWidth = 1.8f, cap = StrokeCap.Round)
+                }
+                NavIconType.KIDS -> {
+                    drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = stroke)
+                    drawCircle(color = tint, radius = 1.2f, center = Offset(9f, 10f))
+                    drawCircle(color = tint, radius = 1.2f, center = Offset(15f, 10f))
+                    drawArc(
+                        color = tint,
+                        startAngle = 20f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(8f, 11f),
+                        size = Size(8f, 6f),
+                        style = stroke
+                    )
+                }
+                NavIconType.ANIME -> {
+                    val sparkles = Path().apply {
+                        moveTo(12f, 3f)
+                        lineTo(14f, 9f)
+                        lineTo(20f, 11f)
+                        lineTo(14f, 13f)
+                        lineTo(12f, 19f)
+                        lineTo(10f, 13f)
+                        lineTo(4f, 11f)
+                        lineTo(10f, 9f)
+                        close()
+                    }
+                    drawPath(sparkles, color = tint, style = stroke)
+                }
+                NavIconType.EXPLORAR -> {
+                    drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = stroke)
+                    val needle = Path().apply {
+                        moveTo(12f, 7f)
+                        lineTo(14.5f, 14.5f)
+                        lineTo(7f, 12f)
+                        lineTo(9.5f, 9.5f)
+                        close()
+                    }
+                    drawPath(needle, color = tint, style = stroke)
+                }
+                NavIconType.GRID -> {
+                    drawRoundRect(color = tint, topLeft = Offset(3f, 3f), size = Size(7f, 7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f, 1.5f), style = stroke)
+                    drawRoundRect(color = tint, topLeft = Offset(14f, 3f), size = Size(7f, 7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f, 1.5f), style = stroke)
+                    drawRoundRect(color = tint, topLeft = Offset(3f, 14f), size = Size(7f, 7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f, 1.5f), style = stroke)
+                    drawRoundRect(color = tint, topLeft = Offset(14f, 14f), size = Size(7f, 7f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f, 1.5f), style = stroke)
+                }
+                NavIconType.STAR -> {
+                    val star = Path().apply {
+                        moveTo(12f, 3f)
+                        lineTo(14.8f, 9.2f)
+                        lineTo(21f, 9.5f)
+                        lineTo(16f, 13.8f)
+                        lineTo(17.8f, 20f)
+                        lineTo(12f, 16.5f)
+                        lineTo(6.2f, 20f)
+                        lineTo(8f, 13.8f)
+                        lineTo(3f, 9.5f)
+                        lineTo(9.2f, 9.2f)
+                        close()
+                    }
+                    drawPath(star, color = tint, style = stroke)
+                }
+                NavIconType.SEARCH -> {
+                    drawCircle(color = tint, radius = 6.5f, center = Offset(10f, 10f), style = stroke)
+                    drawLine(tint, Offset(15f, 15f), Offset(20f, 20f), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                }
+                NavIconType.FILTER -> {
+                    drawLine(tint, Offset(4f, 7f), Offset(20f, 7f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(7f, 12f), Offset(17f, 12f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(10f, 17f), Offset(14f, 17f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                NavIconType.EXPAND -> {
+                    drawLine(tint, Offset(4f, 9f), Offset(4f, 4f), strokeWidth = 2f)
+                    drawLine(tint, Offset(4f, 4f), Offset(9f, 4f), strokeWidth = 2f)
+
+                    drawLine(tint, Offset(20f, 9f), Offset(20f, 4f), strokeWidth = 2f)
+                    drawLine(tint, Offset(20f, 4f), Offset(15f, 4f), strokeWidth = 2f)
+
+                    drawLine(tint, Offset(4f, 15f), Offset(4f, 20f), strokeWidth = 2f)
+                    drawLine(tint, Offset(4f, 20f), Offset(9f, 20f), strokeWidth = 2f)
+
+                    drawLine(tint, Offset(20f, 15f), Offset(20f, 20f), strokeWidth = 2f)
+                    drawLine(tint, Offset(20f, 20f), Offset(15f, 20f), strokeWidth = 2f)
+                }
+                NavIconType.DOWN_ARROW -> {
+                    val arrow = Path().apply {
+                        moveTo(6f, 9f)
+                        lineTo(12f, 15f)
+                        lineTo(18f, 9f)
+                    }
+                    drawPath(arrow, color = tint, style = stroke)
+                }
+            }
+        }
+    }
+}
+
+private val KIDS_KEYWORDS = listOf(
+    "infantil", "infantiles", "kids", "cartoon", "dibujos", "disney junior",
+    "nick jr", "nickelodeon", "baby tv", "toonavision"
+)
+
+private val ANIME_KEYWORDS = listOf(
+    "anime", "otaku", "crunchyroll", "dragon ball", "naruto", "one piece",
+    "pokemon", "animax", "japon"
+)
+
+private data class WifiStatus(val connected: Boolean, val signalLevel: Int?)
+
+private enum class HeaderIcon {
+    WIFI,
+    CLOCK,
+    PROFILE,
+    SETTINGS,
+    NOTIFICATIONS,
+    SEARCH,
+    FILTER
+}
+
+@Composable
+private fun HeaderIconButton(
+    icon: HeaderIcon,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bg = if (isFocused) Color(0xFF1E6AFF) else Color(0xFF141A26)
+    val focusBorder = if (isFocused) {
+        Modifier.border(1.5.dp, Color(0xFF38BDF8), CircleShape)
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .onFocusChanged { isFocused = it.isFocused }
+            .then(focusBorder)
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center
+    ) {
+        HeaderIconView(icon = icon, tint = Color.White)
+    }
+}
+
+@Composable
+private fun WifiIndicator(status: WifiStatus) {
+    val description = when {
+        !status.connected -> "Wi-Fi desconectado"
+        status.signalLevel == null -> "Wi-Fi conectado"
+        else -> "Wi-Fi, señal ${status.signalLevel + 1} de 5"
+    }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        HeaderIconView(
+            icon = HeaderIcon.WIFI,
+            tint = if (status.connected) Color(0xFF38BDF8) else Color(0xFF64748B),
+            wifiStatus = status
+        )
+    }
+}
+
+@Composable
+private fun HeaderIconView(
+    icon: HeaderIcon,
+    tint: Color,
+    wifiStatus: WifiStatus? = null
+) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+            val stroke = Stroke(width = 2f, cap = StrokeCap.Round)
+            when (icon) {
+                HeaderIcon.WIFI -> {
+                    val signal = wifiStatus ?: WifiStatus(connected = false, signalLevel = null)
+                    val arcSizes = listOf(20f, 15f, 10f, 5f)
+                    arcSizes.forEachIndexed { index, arcSize ->
+                        val offset = (24f - arcSize) / 2f
+                        drawArc(
+                            color = tint.copy(
+                                alpha = if (
+                                    signal.connected && (signal.signalLevel ?: -1) >= 4 - index
+                                ) 1f else 0.3f
+                            ),
+                            startAngle = 220f,
+                            sweepAngle = 100f,
+                            useCenter = false,
+                            topLeft = Offset(offset, offset),
+                            size = Size(arcSize, arcSize),
+                            style = stroke
+                        )
+                    }
+                    drawCircle(
+                        color = tint,
+                        radius = 1.5f,
+                        center = Offset(12f, 20f),
+                        alpha = if (signal.connected) 1f else 0.3f
+                    )
+                }
+                HeaderIcon.CLOCK -> {
+                    drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = stroke)
+                    drawLine(tint, Offset(12f, 6f), Offset(12f, 12f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(12f, 12f), Offset(16f, 14f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+                HeaderIcon.PROFILE -> {
+                    drawCircle(color = tint, radius = 3.5f, center = Offset(12f, 8f), style = stroke)
+                    drawArc(
+                        color = tint,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(4f, 12f),
+                        size = Size(16f, 12f),
+                        style = stroke
+                    )
+                }
+                HeaderIcon.SETTINGS -> {
+                    listOf(6f, 12f, 18f).forEachIndexed { index, y ->
+                        drawLine(tint, Offset(4f, y), Offset(20f, y), strokeWidth = 2f, cap = StrokeCap.Round)
+                        drawCircle(
+                            color = tint,
+                            radius = 2f,
+                            center = Offset(listOf(9f, 15f, 11f)[index], y)
+                        )
+                    }
+                }
+                HeaderIcon.NOTIFICATIONS -> {
+                    val bell = Path().apply {
+                        moveTo(18f, 16f)
+                        lineTo(6f, 16f)
+                        quadraticTo(8f, 14f, 8f, 10f)
+                        quadraticTo(8f, 5f, 12f, 5f)
+                        quadraticTo(16f, 5f, 16f, 10f)
+                        quadraticTo(16f, 14f, 18f, 16f)
+                        close()
+                    }
+                    drawPath(path = bell, color = tint, style = stroke)
+                    drawArc(
+                        color = tint,
+                        startAngle = 0f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(9f, 16f),
+                        size = Size(6f, 5f),
+                        style = stroke
+                    )
+                }
+                HeaderIcon.SEARCH -> {
+                    drawCircle(color = tint, radius = 6.5f, center = Offset(10f, 10f), style = stroke)
+                    drawLine(tint, Offset(15f, 15f), Offset(20f, 20f), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                }
+                HeaderIcon.FILTER -> {
+                    drawLine(tint, Offset(4f, 7f), Offset(20f, 7f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(7f, 12f), Offset(17f, 12f), strokeWidth = 2f, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(10f, 17f), Offset(14f, 17f), strokeWidth = 2f, cap = StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun readWifiStatus(context: Context): WifiStatus {
+    return try {
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return WifiStatus(connected = false, signalLevel = null)
+        val network = connectivityManager.activeNetwork
+            ?: return WifiStatus(connected = false, signalLevel = null)
+        val capabilities = connectivityManager.getNetworkCapabilities(network)
+            ?: return WifiStatus(connected = false, signalLevel = null)
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            return WifiStatus(connected = false, signalLevel = null)
+        }
+
+        val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                capabilities.transportInfo as? WifiInfo
+            } catch (_: Throwable) {
+                wifiManager?.connectionInfo
+            }
+        } else {
+            wifiManager?.connectionInfo
+        }
+        val rssi = wifiInfo?.rssi ?: -127
+        if (rssi <= -127) {
+            return WifiStatus(connected = true, signalLevel = null)
+        }
+
+        val level = when {
+            rssi >= -55 -> 4
+            rssi >= -65 -> 3
+            rssi >= -75 -> 2
+            rssi >= -85 -> 1
+            else -> 0
+        }
+        WifiStatus(connected = true, signalLevel = level)
+    } catch (_: Throwable) {
+        WifiStatus(connected = false, signalLevel = null)
+    }
+}
+
+@Composable
+private fun AnimatedBackground(content: @Composable () -> Unit) {
+    val infiniteTransition = rememberInfiniteTransition(label = "bg_anim")
+    val colorAnim by infiniteTransition.animateColor(
+        initialValue = Color(0xFF0A0D14),
+        targetValue = Color(0xFF131F38),
+        animationSpec = infiniteRepeatable(
+            animation = tween(6000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bg_color"
+    )
+
+    val secondColorAnim by infiniteTransition.animateColor(
+        initialValue = Color(0xFF0F172A),
+        targetValue = Color(0xFF0A0D14),
+        animationSpec = infiniteRepeatable(
+            animation = tween(8000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bg_color_2"
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = colorAnim
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(secondColorAnim.copy(alpha = 0.5f), Color(0xFF0A0D14)),
+                        radius = 1200f
+                    )
+                )
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FeaturedContentScreen(
+    streams: List<Stream>,
+    onSelectStream: (Stream) -> Unit,
+    onRefresh: () -> Unit
+) {
+    val movies = remember(streams) { streams.filter { it.isMovie || (!it.isLive && !it.isSeries) } }
+    val series = remember(streams) { streams.filter { it.isSeries } }
+
+    var focusedStream by remember { mutableStateOf<Stream?>(null) }
+    val backdropSources = remember(focusedStream?.streamId, focusedStream?.thumbnail, focusedStream?.logo) {
+        listOfNotNull(focusedStream?.thumbnail, focusedStream?.logo)
+            .map { it.trim() }
+            .filter(String::isNotEmpty)
+            .distinct()
+    }
+    var failedBackdropSources by remember(backdropSources) { mutableStateOf(emptySet<String>()) }
+    val backdropSource = backdropSources.firstOrNull { it !in failedBackdropSources }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0A0D14)) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            backdropSource?.let { source ->
+                AsyncImage(
+                    model = source,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onError = { failedBackdropSources = failedBackdropSources + source }
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB80A0D14))
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                if (streams.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("No hay contenidos destacados disponibles.", color = Color(0xFF94A3B8))
+                            Button(onClick = onRefresh) { Text("Actualizar") }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(24.dp)
+                    ) {
+                        if (movies.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Películas destacadas",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(movies, key = Stream::streamId) { movie ->
+                                        TvPosterCard(
+                                            stream = movie,
+                                            onClick = { onSelectStream(movie) },
+                                            onCardFocusChanged = { focused, hasFocus ->
+                                                if (hasFocus) {
+                                                    focusedStream = focused
+                                                } else if (focusedStream?.streamId == focused.streamId) {
+                                                    focusedStream = null
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (series.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Series destacadas",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(series, key = Stream::streamId) { serie ->
+                                        TvPosterCard(
+                                            stream = serie,
+                                            onClick = { onSelectStream(serie) },
+                                            onCardFocusChanged = { focused, hasFocus ->
+                                                if (hasFocus) {
+                                                    focusedStream = focused
+                                                } else if (focusedStream?.streamId == focused.streamId) {
+                                                    focusedStream = null
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

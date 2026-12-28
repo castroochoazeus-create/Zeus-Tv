@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ZeusTv" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/zeus_blue</item>
+        <item name="colorPrimaryDark">@color/zeus_blue_dark</item>
+        <item name="colorAccent">@color/zeus_accent</item>
+    </style>
+</resources>
