@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag para el release (ej. v1.0.0). Debe existir previamente en el repo.'
+        description: 'Tag para el release (ej. v1.0). Debe existir previamente en el repo.'
         required: true
         type: string
 
@@ -58,9 +58,7 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.TAG_NAME }}
           body: |
-            Mejoras incluidas:
-            - Corregido el botón para mostrar/ocultar la contraseña en el formulario de perfiles con el control remoto (D-pad).
-            - Añadida pantalla de "Sin señal" para canales que no cargan o no tienen señal, evitando la pantalla negra.
+            Versión inicial.
           files: app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
