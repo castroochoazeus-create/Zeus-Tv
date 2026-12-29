@@ -9,6 +9,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
@@ -340,6 +341,7 @@ fun ProfileCatalogScreen(
     val previewPlayer = remember(profile.id, userAgent, bufferMode) {
         createMediaPlayer(context, userAgent, bufferMode)
     }
+    PausePlayerInBackground(previewPlayer)
 
     DisposableEffect(previewPlayer) {
         onDispose {
@@ -1973,45 +1975,80 @@ private fun readWifiStatus(context: Context): WifiStatus {
 
 @Composable
 private fun AnimatedBackground(content: @Composable () -> Unit) {
-    val infiniteTransition = rememberInfiniteTransition(label = "bg_anim")
-    val colorAnim by infiniteTransition.animateColor(
-        initialValue = Color(0xFF0A0D14),
-        targetValue = Color(0xFF131F38),
+    val infiniteTransition = rememberInfiniteTransition(label = "christmas_anim")
+    val snowProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(6000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(12000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "bg_color"
+        label = "snow_progress"
     )
 
-    val secondColorAnim by infiniteTransition.animateColor(
-        initialValue = Color(0xFF0F172A),
-        targetValue = Color(0xFF0A0D14),
-        animationSpec = infiniteRepeatable(
-            animation = tween(8000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "bg_color_2"
-    )
+    val snowflakes = remember {
+        List(45) { index ->
+            Snowflake(
+                x = (index * 37) % 1000 / 1000f,
+                speed = 0.4f + ((index * 11) % 10) / 10f,
+                size = 1.5f + (index % 4).toFloat(),
+                alpha = 0.25f + ((index * 7) % 7) / 10f,
+                driftFactor = ((index % 5) - 2).toFloat() * 12f
+            )
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = colorAnim
+        color = Color(0xFF060B14)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(secondColorAnim.copy(alpha = 0.5f), Color(0xFF0A0D14)),
-                        radius = 1200f
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF0F172A),
+                                Color(0xFF060B14),
+                                Color(0xFF030508)
+                            ),
+                            radius = 1500f
+                        )
                     )
-                )
-        ) {
-            content()
+            )
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val width = size.width
+                val height = size.height
+
+                snowflakes.forEach { flake ->
+                    val yPos = ((flake.x * height + (snowProgress * height * flake.speed)) % height)
+                    val xPos = (width * flake.x + kotlin.math.sin((snowProgress * 2 * Math.PI) + flake.x * 10) * flake.driftFactor).toFloat()
+                        .coerceIn(0f, width)
+
+                    drawCircle(
+                        color = Color.White.copy(alpha = flake.alpha),
+                        radius = flake.size,
+                        center = androidx.compose.ui.geometry.Offset(xPos, yPos)
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                content()
+            }
         }
     }
 }
+
+private data class Snowflake(
+    val x: Float,
+    val speed: Float,
+    val size: Float,
+    val alpha: Float,
+    val driftFactor: Float
+)
 
 @Composable
 private fun FeaturedContentScreen(

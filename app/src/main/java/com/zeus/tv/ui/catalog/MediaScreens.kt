@@ -84,6 +84,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -172,6 +175,33 @@ internal fun createMediaPlayer(
         }
 }
 
+@Composable
+internal fun PausePlayerInBackground(player: ExoPlayer) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, player) {
+        var resumeOnStart = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    resumeOnStart = player.playWhenReady || player.isPlaying
+                    player.pause()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (resumeOnStart) {
+                        resumeOnStart = false
+                        player.play()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+}
+
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
 fun StreamPlaybackScreen(
@@ -241,6 +271,7 @@ fun StreamPlaybackScreen(
     val player = remember(context, stream.streamUrl, userAgent, bufferMode) {
         createMediaPlayer(context, userAgent, bufferMode)
     }
+    PausePlayerInBackground(player)
 
     BackHandler(enabled = showChannelList) {
         if (showCategoryList) {
@@ -768,6 +799,7 @@ fun MediaDetailsScreen(
     val player = remember(context, stream.streamId, userAgent, bufferMode) {
         createMediaPlayer(context, userAgent, bufferMode)
     }
+    PausePlayerInBackground(player)
     val miniPlayerViewHolder = remember { PlayerViewHolder() }
     val fullscreenPlayerViewHolder = remember { PlayerViewHolder() }
 
