@@ -1,3 +1,5 @@
+import org.gradle.api.GradleException
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,22 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
+
+// --- Helpers de firma ---
+// Se leen de variables de entorno, con dos esquemas posibles de nombres
+// para que funcione tanto con los nombres del workflow (KEYSTORE_*)
+// como con los antiguos nombres de este archivo (ZEUS_*).
+fun env(vararg names: String): String? {
+    for (name in names) {
+        val v = System.getenv(name)
+        if (!v.isNullOrBlank()) return v
+    }
+    return null
+}
+
+val releaseKeystorePath = env("KEYSTORE_FILE", "ZEUS_KEYSTORE_FILE")
+val releaseKeystoreFile = rootProject.file(releaseKeystorePath ?: "zeus-tv-release.jks")
+val releaseKeystoreExists = releaseKeystoreFile.exists()
 
 android {
     namespace = "com.zeus.tv"
@@ -29,6 +47,17 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            if (releaseKeystoreExists) {
+                storeFile = releaseKeystoreFile
+                storePassword = env("KEYSTORE_PASSWORD", "ZEUS_STORE_PASSWORD")
+                keyAlias = env("KEY_ALIAS", "ZEUS_KEY_ALIAS")
+                keyPassword = env("KEY_PASSWORD", "ZEUS_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -41,6 +70,21 @@ android {
 
     buildTypes {
         release {
+            // Aplicar siempre el signingConfig de release. Si el keystore no existe
+            // (p.ej. build local sin credenciales), el APK saldrá sin firmar; pero si
+            // estamos en CI, fallamos con un error explícito en lugar de publicar
+            // silenciosamente un APK inválido.
+            if (releaseKeystoreExists) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (System.getenv("CI") == "true") {
+                throw GradleException(
+                    "Release signing is not configured in CI. " +
+                        "Keystore not found at: ${releaseKeystoreFile.absolutePath}. " +
+                        "Verifica que el secret KEYSTORE_BASE64 esté bien configurado " +
+                        "y que el step 'Decode keystore' del workflow haya creado el archivo."
+                )
+            }
+
             isMinifyEnabled = false
             isShrinkResources = false
             proguardFiles(
@@ -74,7 +118,7 @@ kotlin {
 dependencies {
     // Compose BOM manages all Compose library versions
     implementation(platform(libs.androidx.compose.bom))
-    
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -94,7 +138,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.hls)
     implementation(libs.androidx.media3.dash)
-    
+
     // Room Database
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
