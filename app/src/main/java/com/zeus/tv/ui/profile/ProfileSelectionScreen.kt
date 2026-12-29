@@ -39,11 +39,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.disabled
@@ -223,7 +230,7 @@ private fun ProfileSelectionContent(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
+                            containerColor = Color.Transparent
                         ),
                         elevation = CardDefaults.cardElevation(0.dp)
                     ) {
@@ -534,9 +541,18 @@ private fun ProfileTextField(
 ) {
     var isPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
+    var isToggleFocused by remember { mutableStateOf(false) }
+    val toggleFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
 
     val borderModifier = if (isFocused) {
         Modifier.border(2.5.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
+    } else {
+        Modifier
+    }
+
+    val toggleBorderModifier = if (isToggleFocused) {
+        Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
     } else {
         Modifier
     }
@@ -561,6 +577,30 @@ private fun ProfileTextField(
             {
                 TextButton(
                     onClick = { isPasswordVisible = !isPasswordVisible },
+                    modifier = Modifier
+                        .focusRequester(toggleFocusRequester)
+                        .onFocusChanged { isToggleFocused = it.isFocused }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) {
+                                return@onPreviewKeyEvent false
+                            }
+                            when (event.key) {
+                                Key.DirectionCenter, Key.Enter -> {
+                                    isPasswordVisible = !isPasswordVisible
+                                    true
+                                }
+                                Key.DirectionLeft -> {
+                                    focusManager.moveFocus(FocusDirection.Left)
+                                    true
+                                }
+                                Key.Back -> {
+                                    focusManager.moveFocus(FocusDirection.Left)
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .then(toggleBorderModifier),
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.primary
                     )
@@ -574,6 +614,18 @@ private fun ProfileTextField(
         } else null,
         modifier = modifier
             .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                if (
+                    isPassword &&
+                    event.type == KeyEventType.KeyDown &&
+                    event.key == Key.DirectionRight
+                ) {
+                    toggleFocusRequester.requestFocus()
+                    true
+                } else {
+                    false
+                }
+            }
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
             .then(borderModifier)
     )

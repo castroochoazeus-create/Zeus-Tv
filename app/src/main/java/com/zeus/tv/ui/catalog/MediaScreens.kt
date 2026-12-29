@@ -66,6 +66,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -114,6 +115,9 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+
+private const val MAX_PLAYBACK_RETRIES = 3
+private const val PLAYBACK_START_TIMEOUT_MS = 15_000L
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 private fun createPlaybackDataSourceFactory(
@@ -214,7 +218,11 @@ fun StreamPlaybackScreen(
     onStreamSelected: (Stream) -> Unit
 ) {
     val context = LocalContext.current
-    var retryCount by remember(stream.streamUrl) { mutableIntStateOf(0) }
+    var retryCount by remember(stream.streamId) { mutableIntStateOf(0) }
+    var playbackAttempt by remember(stream.streamId) { mutableIntStateOf(0) }
+    var isBuffering by remember(stream.streamId) { mutableStateOf(true) }
+    var hasSignal by remember(stream.streamId) { mutableStateOf(false) }
+    var showNoSignal by remember(stream.streamId) { mutableStateOf(false) }
     var showChannelList by remember(stream.streamId) { mutableStateOf(false) }
     var showCategoryList by remember(stream.streamId) { mutableStateOf(false) }
     var selectedCategoryId by remember(stream.streamId) { mutableStateOf<Long?>(stream.categoryId.takeIf { it != 0L }) }
@@ -285,18 +293,57 @@ fun StreamPlaybackScreen(
         onBack()
     }
 
+    fun retryPlayback() {
+        retryCount = 0
+        hasSignal = false
+        isBuffering = true
+        showNoSignal = false
+        playbackAttempt++
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (retryCount < 3) {
-                    retryCount++
-                    try {
-                        player.setMediaItem(MediaItem.fromUri(stream.streamUrl))
-                        player.prepare()
-                        player.playWhenReady = true
-                        player.play()
-                    } catch (_: Exception) {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (!showNoSignal) isBuffering = true
                     }
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        hasSignal = false
+                        showNoSignal = true
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    hasSignal = true
+                    isBuffering = false
+                    showNoSignal = false
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasSignal = true
+                isBuffering = false
+                showNoSignal = false
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (retryCount < MAX_PLAYBACK_RETRIES) {
+                    retryCount++
+                    hasSignal = false
+                    isBuffering = true
+                    showNoSignal = false
+                    playbackAttempt++
+                } else {
+                    hasSignal = false
+                    isBuffering = false
+                    showNoSignal = true
                 }
             }
         }
@@ -307,18 +354,35 @@ fun StreamPlaybackScreen(
         }
     }
 
-    LaunchedEffect(player, stream.streamUrl) {
+    LaunchedEffect(player, stream.streamUrl, playbackAttempt) {
         val url = stream.streamUrl
-        if (url.isNotBlank() && !url.startsWith(XTREAM_SERIES_URL_PREFIX)) {
-            try {
-                player.stop()
-                player.clearMediaItems()
-                player.setMediaItem(MediaItem.fromUri(url))
-                player.prepare()
-                player.playWhenReady = true
-                player.play()
-            } catch (_: Exception) {
-            }
+        if (url.isBlank() || url.startsWith(XTREAM_SERIES_URL_PREFIX)) {
+            hasSignal = false
+            isBuffering = false
+            showNoSignal = true
+            return@LaunchedEffect
+        }
+        try {
+            player.stop()
+            player.clearMediaItems()
+            player.setMediaItem(MediaItem.fromUri(url))
+            player.prepare()
+            player.playWhenReady = true
+            player.play()
+        } catch (_: Exception) {
+            hasSignal = false
+            isBuffering = false
+            showNoSignal = true
+        }
+    }
+
+    LaunchedEffect(player, stream.streamUrl, playbackAttempt) {
+        val url = stream.streamUrl
+        if (url.isBlank() || url.startsWith(XTREAM_SERIES_URL_PREFIX)) return@LaunchedEffect
+        delay(PLAYBACK_START_TIMEOUT_MS)
+        if (!hasSignal) {
+            isBuffering = false
+            showNoSignal = true
         }
     }
 
@@ -363,19 +427,29 @@ fun StreamPlaybackScreen(
                     resetInactivityTimer()
                     when (event.key) {
                         Key.DirectionCenter, Key.Enter -> {
-                            if (!showChannelList) {
-                                showChannelList = true
-                                true
-                            } else {
-                                false
+                            when {
+                                showNoSignal && !showChannelList -> {
+                                    retryPlayback()
+                                    true
+                                }
+                                !showChannelList -> {
+                                    showChannelList = true
+                                    true
+                                }
+                                else -> false
                             }
                         }
                         Key.DirectionLeft -> {
-                            if (showChannelList && !showCategoryList) {
-                                showCategoryList = true
-                                true
-                            } else {
-                                false
+                            when {
+                                showNoSignal && !showChannelList -> {
+                                    showChannelList = true
+                                    true
+                                }
+                                showChannelList && !showCategoryList -> {
+                                    showCategoryList = true
+                                    true
+                                }
+                                else -> false
                             }
                         }
                         Key.Back, Key.Escape -> {
@@ -413,6 +487,106 @@ fun StreamPlaybackScreen(
                 it.player = player
             }
         )
+
+        if ((!hasSignal || isBuffering) && !showNoSignal) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(44.dp),
+                        color = Color(0xFF38BDF8),
+                        strokeWidth = 3.dp
+                    )
+                    if (!hasSignal) {
+                        Text(
+                            text = stream.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 32.dp)
+                        )
+                        Text(
+                            text = "Cargando canal…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showNoSignal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF0B0E14), Color(0xFF111827))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_tv),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color(0xFF475569)),
+                        modifier = Modifier.size(72.dp)
+                    )
+                    Text(
+                        text = "Sin señal",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                    Text(
+                        text = stream.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFFCBD5E1),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "El canal no responde o no tiene señal en este momento.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFF94A3B8),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF161C27))
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "OK  Reintentar",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF38BDF8)
+                        )
+                        Text(
+                            text = "◄  Canales",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+            }
+        }
 
         if (showChannelList) {
             Row(

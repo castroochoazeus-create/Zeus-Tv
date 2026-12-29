@@ -57,6 +57,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.TAG_NAME }}
+          body: |
+            Mejoras incluidas:
+            - Corregido el botón para mostrar/ocultar la contraseña en el formulario de perfiles con el control remoto (D-pad).
+            - Añadida pantalla de "Sin señal" para canales que no cargan o no tienen señal, evitando la pantalla negra.
           files: app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
