@@ -19,3 +19,8 @@ data class GitHubAsset(
     @SerialName("browser_download_url") val browserDownloadUrl: String,
     val size: Long = 0L
 )
+
+object UpdateConfig {
+    const val REPO_OWNER = "castroochoazeus-create"
+    const val REPO_NAME = "zeus-tv"
+}

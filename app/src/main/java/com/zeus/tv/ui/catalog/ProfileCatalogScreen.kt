@@ -103,9 +103,14 @@ import com.zeus.tv.models.Category
 import com.zeus.tv.models.Profile
 import com.zeus.tv.models.Stream
 import com.zeus.tv.repository.MovieDetails
+import com.zeus.tv.repository.ServerConnectionInfo
 import com.zeus.tv.repository.SeriesEpisode
 import com.zeus.tv.repository.XTREAM_SERIES_URL_PREFIX
 import com.zeus.tv.repository.ZeusRepository
+import com.zeus.tv.update.UpdateCheckResult
+import com.zeus.tv.update.UpdateConfig
+import com.zeus.tv.update.UpdateInstallResult
+import com.zeus.tv.update.UpdateManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -164,6 +169,32 @@ fun ProfileCatalogScreen(
         mutableStateOf(AppPreferences.playbackBufferMode(preferences))
     }
     var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
+    val updateManager = remember(context) {
+        UpdateManager(
+            context = context.applicationContext,
+            repoOwner = UpdateConfig.REPO_OWNER,
+            repoName = UpdateConfig.REPO_NAME
+        )
+    }
+    val currentVersionName = remember(context) {
+        try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+                .versionName
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?: "1.1"
+        } catch (_: Exception) {
+            "1.1"
+        }
+    }
+    var serverAccountInfo by remember(profile.id) { mutableStateOf<ServerConnectionInfo?>(null) }
+    var isLoadingServerNotifications by remember { mutableStateOf(false) }
+    var notificationsServerError by remember { mutableStateOf<String?>(null) }
+    var updateCheckResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isInstallingUpdate by remember { mutableStateOf(false) }
+    var updateInstallMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(timeFormatter) {
         while (true) {
@@ -240,6 +271,33 @@ fun ProfileCatalogScreen(
             errorMessage = "Revisa la URL y las credenciales de este perfil."
         } finally {
             isLoading = false
+        }
+    }
+
+    suspend fun loadNotifications() {
+        notificationsServerError = null
+        updateInstallMessage = null
+        if (!profile.isM3U) {
+            isLoadingServerNotifications = true
+            try {
+                serverAccountInfo = repository.getServerConnectionInfo(profile)
+            } catch (_: IOException) {
+                notificationsServerError = "No se pudo consultar el servidor."
+            } catch (_: SerializationException) {
+                notificationsServerError = "El servidor devolvió una respuesta no válida."
+            } catch (_: IllegalArgumentException) {
+                notificationsServerError = "Revisa la URL y los datos del perfil."
+            } finally {
+                isLoadingServerNotifications = false
+            }
+        } else {
+            serverAccountInfo = null
+        }
+        isCheckingUpdate = true
+        try {
+            updateCheckResult = updateManager.checkForUpdate()
+        } finally {
+            isCheckingUpdate = false
         }
     }
 
@@ -393,6 +451,12 @@ fun ProfileCatalogScreen(
         profile.providerId
     ) {
         refreshCatalog()
+    }
+
+    LaunchedEffect(showNotificationsDialog) {
+        if (showNotificationsDialog) {
+            loadNotifications()
+        }
     }
 
     fun selectStream(stream: Stream) {
@@ -675,18 +739,40 @@ fun ProfileCatalogScreen(
         }
 
         if (showNotificationsDialog) {
-            AlertDialog(
-                onDismissRequest = { showNotificationsDialog = false },
-                title = { Text("Notificaciones") },
-                text = {
-                    Text(
-                        "Los avisos del servidor aún no están conectados. Aquí aparecerán únicamente las " +
-                            "actualizaciones de la app, las nuevas películas o series y el vencimiento de la cuenta IPTV."
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { showNotificationsDialog = false }) {
-                        Text("Cerrar")
+            val serverNotifications = remember(serverAccountInfo) {
+                serverAccountInfo?.let { info -> buildServerNotifications(info) }.orEmpty()
+            }
+            AppNotificationsDialog(
+                currentVersionName = currentVersionName,
+                isM3uProfile = profile.isM3U,
+                serverNotifications = serverNotifications,
+                isLoadingServer = isLoadingServerNotifications,
+                serverError = notificationsServerError,
+                updateCheckResult = updateCheckResult,
+                isCheckingUpdate = isCheckingUpdate,
+                isInstallingUpdate = isInstallingUpdate,
+                updateInstallMessage = updateInstallMessage,
+                onDismiss = { showNotificationsDialog = false },
+                onRetry = { coroutineScope.launch { loadNotifications() } },
+                onInstallUpdate = { info ->
+                    coroutineScope.launch {
+                        isInstallingUpdate = true
+                        updateInstallMessage = null
+                        when (updateManager.downloadAndInstall(info)) {
+                            UpdateInstallResult.INSTALL_STARTED -> {
+                                updateInstallMessage = "Abriendo el instalador del sistema…"
+                            }
+                            UpdateInstallResult.PERMISSION_REQUIRED -> {
+                                updateInstallMessage = "Activa \"Instalar apps desconocidas\" para Zeus TV y vuelve a intentarlo."
+                            }
+                            UpdateInstallResult.DOWNLOAD_FAILED -> {
+                                updateInstallMessage = "No se pudo descargar la actualización."
+                            }
+                            UpdateInstallResult.INSTALL_FAILED -> {
+                                updateInstallMessage = "No se pudo iniciar la instalación."
+                            }
+                        }
+                        isInstallingUpdate = false
                     }
                 }
             )

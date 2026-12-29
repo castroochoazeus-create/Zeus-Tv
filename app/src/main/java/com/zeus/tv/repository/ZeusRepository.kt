@@ -32,7 +32,10 @@ const val XTREAM_SERIES_URL_PREFIX = "xtream-series://"
 data class ServerConnectionInfo(
     val expirationTimestampSeconds: Long?,
     val activeConnections: Int?,
-    val maximumConnections: Int?
+    val maximumConnections: Int?,
+    val status: String? = null,
+    val message: String? = null,
+    val serverTimestampSeconds: Long? = null
 )
 
 data class SeriesEpisode(
@@ -126,7 +129,10 @@ class ZeusRepository(
                     .asLongOrNull(),
                 activeConnections = (userInfo.activeConnections ?: userInfo.legacyActiveConnections)
                     .asIntOrNull(),
-                maximumConnections = userInfo.maximumConnections.asIntOrNull()
+                maximumConnections = userInfo.maximumConnections.asIntOrNull(),
+                status = userInfo.status?.contentOrNull?.trim()?.takeIf(String::isNotBlank),
+                message = userInfo.message?.contentOrNull?.trim()?.takeIf(String::isNotBlank),
+                serverTimestampSeconds = response.serverInfo?.timestampNow?.asLongOrNull()
             )
         }
 
@@ -659,7 +665,13 @@ class ZeusRepository(
 
     @Serializable
     private data class XtreamAccountResponse(
-        @SerialName("user_info") val userInfo: XtreamAccountUserInfo? = null
+        @SerialName("user_info") val userInfo: XtreamAccountUserInfo? = null,
+        @SerialName("server_info") val serverInfo: XtreamAccountServerInfo? = null
+    )
+
+    @Serializable
+    private data class XtreamAccountServerInfo(
+        @SerialName("timestamp_now") val timestampNow: JsonPrimitive? = null
     )
 
     @Serializable
@@ -668,7 +680,9 @@ class ZeusRepository(
         @SerialName("expiration_date") val legacyExpiration: JsonPrimitive? = null,
         @SerialName("active_cons") val activeConnections: JsonPrimitive? = null,
         @SerialName("active_connections") val legacyActiveConnections: JsonPrimitive? = null,
-        @SerialName("max_connections") val maximumConnections: JsonPrimitive? = null
+        @SerialName("max_connections") val maximumConnections: JsonPrimitive? = null,
+        @SerialName("status") val status: JsonPrimitive? = null,
+        @SerialName("message") val message: JsonPrimitive? = null
     )
 
     private fun JsonPrimitive?.asLongOrNull(): Long? = this?.contentOrNull?.toLongOrNull()

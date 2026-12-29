@@ -17,6 +17,12 @@ data class UpdateInfo(
     val apkSizeBytes: Long
 )
 
+sealed interface UpdateCheckResult {
+    data class UpdateAvailable(val info: UpdateInfo) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data object Failed : UpdateCheckResult
+}
+
 class UpdateChecker(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -32,7 +38,7 @@ class UpdateChecker(
         context: Context,
         repoOwner: String,
         repoName: String
-    ): UpdateInfo? = withContext(Dispatchers.IO) {
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url("https://api.github.com/repos/$repoOwner/$repoName/releases/latest")
@@ -41,32 +47,38 @@ class UpdateChecker(
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val body = response.body?.string() ?: return@withContext null
-                val release = json.decodeFromString(GitHubRelease.serializer(), body)
-                if (release.draft || release.prerelease) return@withContext null
+                if (!response.isSuccessful) return@withContext UpdateCheckResult.Failed
+                val body = response.body?.string() ?: return@withContext UpdateCheckResult.Failed
+                val release = runCatching {
+                    json.decodeFromString(GitHubRelease.serializer(), body)
+                }.getOrNull() ?: return@withContext UpdateCheckResult.Failed
+                if (release.draft || release.prerelease) return@withContext UpdateCheckResult.UpToDate
 
-                val currentVersion = currentVersionName(context) ?: return@withContext null
-                if (!isNewerVersion(release.tagName, currentVersion)) return@withContext null
+                val currentVersion = currentVersionName(context) ?: return@withContext UpdateCheckResult.Failed
+                if (!isNewerVersion(release.tagName, currentVersion)) {
+                    return@withContext UpdateCheckResult.UpToDate
+                }
 
                 val apkAsset = release.assets.firstOrNull { asset ->
                     asset.name.endsWith(".apk", ignoreCase = true) &&
                         !asset.name.contains("debug", ignoreCase = true)
                 } ?: release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-                    ?: return@withContext null
+                    ?: return@withContext UpdateCheckResult.Failed
 
                 val apkUrl = apkAsset.browserDownloadUrl.takeIf(String::isNotBlank)
-                    ?: return@withContext null
+                    ?: return@withContext UpdateCheckResult.Failed
 
-                UpdateInfo(
-                    versionName = release.tagName.trim().removePrefix("v").removePrefix("V"),
-                    apkUrl = apkUrl,
-                    releaseNotes = release.body.orEmpty(),
-                    apkSizeBytes = apkAsset.size
+                UpdateCheckResult.UpdateAvailable(
+                    UpdateInfo(
+                        versionName = release.tagName.trim().removePrefix("v").removePrefix("V"),
+                        apkUrl = apkUrl,
+                        releaseNotes = release.body.orEmpty(),
+                        apkSizeBytes = apkAsset.size
+                    )
                 )
             }
         } catch (_: Exception) {
-            null
+            UpdateCheckResult.Failed
         }
     }
 

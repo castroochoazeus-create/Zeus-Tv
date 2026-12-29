@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import com.zeus.tv.data.AppPreferences
 import com.zeus.tv.repository.ZeusRepository
 import com.zeus.tv.ui.profile.ProfileSelectionScreen
+import com.zeus.tv.update.UpdateConfig
 import com.zeus.tv.update.UpdateEffect
 import com.zeus.tv.ui.theme.ZeusTvTheme
 
@@ -20,7 +21,10 @@ class MainActivity : ComponentActivity() {
 
         val preferences = getSharedPreferences(AppPreferences.PREFERENCES_NAME, MODE_PRIVATE)
         setContent {
-            UpdateEffect(repoOwner = "castroochoazeus-create", repoName = "zeus-tv")
+            UpdateEffect(
+                repoOwner = UpdateConfig.REPO_OWNER,
+                repoName = UpdateConfig.REPO_NAME
+            )
             var darkTheme by remember { mutableStateOf(AppPreferences.isDarkTheme(preferences)) }
             var userAgent by remember { mutableStateOf(AppPreferences.userAgent(preferences)) }
             val repository = remember(preferences) {
