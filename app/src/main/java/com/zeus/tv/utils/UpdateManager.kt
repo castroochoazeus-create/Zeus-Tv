@@ -34,7 +34,7 @@ data class UpdateInfo(
 object UpdateManager {
     private const val CHANNEL_ID = "zeus_tv_updates"
     private const val NOTIFICATION_ID = 1001
-    private const val GITHUB_RELEASES_URL = "https://api.github.com/repos/zeustv/zeustv/releases/latest"
+    private const val GITHUB_RELEASES_URL = "https://api.github.com/repos/castroochoazeus-create/Zeus-Tv/releases/latest"
 
     fun createNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
