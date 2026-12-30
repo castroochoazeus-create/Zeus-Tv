@@ -114,6 +114,7 @@ import com.zeus.tv.repository.XTREAM_SERIES_URL_PREFIX
 import com.zeus.tv.repository.ZeusRepository
 import com.zeus.tv.update.UpdateCheckResult
 import com.zeus.tv.update.UpdateConfig
+import com.zeus.tv.update.UpdateInfo
 import com.zeus.tv.update.UpdateInstallResult
 import com.zeus.tv.update.UpdateManager
 import kotlinx.coroutines.CancellationException
@@ -155,7 +156,8 @@ fun ProfileCatalogScreen(
     onBack: () -> Unit,
     onUserAgentChanged: (String) -> Unit,
     onAppearanceChanged: (Boolean) -> Unit,
-    onProfileUpdated: (Profile) -> Unit
+    onProfileUpdated: (Profile) -> Unit,
+    availableUpdate: UpdateInfo? = null
 ) {
     val streams by repository.getStreamsByProfile(profile.id).collectAsState(initial = emptyList())
     val categories by repository.getCategoriesByProfile(profile.id).collectAsState(initial = emptyList())
@@ -834,7 +836,9 @@ fun ProfileCatalogScreen(
                         currentTime = currentTime,
                         onProfileClick = onBack,
                         onNotificationsClick = { showNotificationsDialog = true },
-                        onSettingsClick = { showSettingsScreen = true }
+                        onSettingsClick = { showSettingsScreen = true },
+                        hasUpdate = availableUpdate != null ||
+                            updateCheckResult is UpdateCheckResult.UpdateAvailable
                     )
 
                     Row(
@@ -1151,7 +1155,8 @@ private fun TopHeaderBar(
     currentTime: String,
     onProfileClick: () -> Unit,
     onNotificationsClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    hasUpdate: Boolean
 ) {
     Row(
         modifier = Modifier
@@ -1213,8 +1218,13 @@ private fun TopHeaderBar(
             )
             HeaderIconButton(
                 icon = HeaderIcon.NOTIFICATIONS,
-                contentDescription = "Notificaciones",
-                onClick = onNotificationsClick
+                contentDescription = if (hasUpdate) {
+                    "Notificaciones, actualización disponible"
+                } else {
+                    "Notificaciones"
+                },
+                onClick = onNotificationsClick,
+                showBadge = hasUpdate
             )
             WifiIndicator(status = wifiStatus)
             Row(
@@ -2103,7 +2113,8 @@ private enum class HeaderIcon {
 private fun HeaderIconButton(
     icon: HeaderIcon,
     contentDescription: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    showBadge: Boolean = false
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
@@ -2126,6 +2137,17 @@ private fun HeaderIconButton(
         contentAlignment = Alignment.Center
     ) {
         HeaderIconView(icon = icon, tint = Color.White)
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444))
+                    .border(1.dp, Color.White, CircleShape)
+            )
+        }
     }
 }
 

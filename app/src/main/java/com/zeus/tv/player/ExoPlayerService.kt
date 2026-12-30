@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.datasource.DefaultDataSource
+import com.zeus.tv.player.ZeusRenderersFactory
 import com.zeus.tv.R
 
 /**
@@ -95,12 +96,14 @@ class ExoPlayerService : Service() {
     }
 
     private fun initPlayer() {
-        // Create ExoPlayer instance with optimized settings for IPTV
+        // Create ExoPlayer instance with optimized settings for live IPTV
         val liveLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 40_000, 2_500, 5_000)
+            .setBufferDurationsMs(15_000, 60_000, 5_000, 10_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         player = ExoPlayer.Builder(this).apply {
+            setRenderersFactory(ZeusRenderersFactory(this@ExoPlayerService))
             setLoadControl(liveLoadControl)
             // Set audio attributes for media playback
             setAudioAttributes(

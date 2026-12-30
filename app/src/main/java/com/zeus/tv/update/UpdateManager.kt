@@ -40,27 +40,17 @@ class UpdateManager(
     suspend fun checkForUpdate(): UpdateCheckResult =
         updateChecker.checkForUpdate(appContext, repoOwner, repoName)
 
-    suspend fun checkAndNotifyIfUpdate(force: Boolean = false): Boolean {
+    suspend fun checkForUpdateIfDue(force: Boolean = false): UpdateCheckResult? {
         val now = currentTimeMillis()
-        if (!force && !canCheckNow(now)) return false
+        if (!force && !canCheckNow(now)) return null
 
         return when (val result = checkForUpdate()) {
-            is UpdateCheckResult.UpdateAvailable -> {
-                when (downloadAndInstall(result.info)) {
-                    UpdateInstallResult.INSTALL_STARTED -> {
-                        saveLastCheckTime(now)
-                        true
-                    }
-                    UpdateInstallResult.PERMISSION_REQUIRED,
-                    UpdateInstallResult.DOWNLOAD_FAILED,
-                    UpdateInstallResult.INSTALL_FAILED -> false
-                }
-            }
+            is UpdateCheckResult.UpdateAvailable -> result
             UpdateCheckResult.UpToDate -> {
                 saveLastCheckTime(now)
-                false
+                result
             }
-            UpdateCheckResult.Failed -> false
+            UpdateCheckResult.Failed -> result
         }
     }
 

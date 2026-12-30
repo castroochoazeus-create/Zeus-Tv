@@ -70,6 +70,7 @@ import com.zeus.tv.R
 import com.zeus.tv.models.Profile
 import com.zeus.tv.repository.ZeusRepository
 import com.zeus.tv.ui.catalog.ProfileCatalogScreen
+import com.zeus.tv.update.UpdateInfo
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
@@ -79,7 +80,8 @@ fun ProfileSelectionScreen(
     preferences: SharedPreferences,
     userAgent: String,
     onUserAgentChanged: (String) -> Unit,
-    onAppearanceChanged: (Boolean) -> Unit
+    onAppearanceChanged: (Boolean) -> Unit,
+    availableUpdate: UpdateInfo? = null
 ) {
     val profilesState by repository.getAllProfiles().collectAsState(initial = null)
     val profiles = profilesState.orEmpty()
@@ -137,7 +139,8 @@ fun ProfileSelectionScreen(
             onBack = { openedProfile = null },
             onUserAgentChanged = onUserAgentChanged,
             onAppearanceChanged = onAppearanceChanged,
-            onProfileUpdated = { openedProfile = it }
+            onProfileUpdated = { openedProfile = it },
+            availableUpdate = availableUpdate
         )
     } else if (profilesState == null) {
         Surface(

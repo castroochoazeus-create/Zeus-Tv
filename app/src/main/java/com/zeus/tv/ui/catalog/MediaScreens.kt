@@ -111,6 +111,7 @@ import com.zeus.tv.R
 import com.zeus.tv.data.PlaybackBufferMode
 import com.zeus.tv.models.Category
 import com.zeus.tv.models.Stream
+import com.zeus.tv.player.ZeusRenderersFactory
 import com.zeus.tv.repository.MovieDetails
 import com.zeus.tv.repository.SeriesEpisode
 import com.zeus.tv.repository.XTREAM_SERIES_URL_PREFIX
@@ -188,17 +189,20 @@ internal fun createMediaPlayer(
     context: Context,
     userAgent: String,
     bufferMode: PlaybackBufferMode,
+    isLive: Boolean = false
 ): ExoPlayer {
     val dataSourceFactory = createPlaybackDataSourceFactory(context, userAgent)
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
             bufferMode.minimumBufferMs.coerceAtLeast(15_000),
             bufferMode.maximumBufferMs.coerceAtLeast(50_000),
-            bufferMode.bufferForPlaybackMs,
-            bufferMode.bufferForPlaybackAfterRebufferMs
+            if (isLive) bufferMode.bufferForPlaybackMs.coerceAtLeast(4_000) else bufferMode.bufferForPlaybackMs,
+            if (isLive) bufferMode.bufferForPlaybackAfterRebufferMs.coerceAtLeast(8_000) else bufferMode.bufferForPlaybackAfterRebufferMs
         )
+        .setPrioritizeTimeOverSizeThresholds(isLive)
         .build()
     return ExoPlayer.Builder(context)
+        .setRenderersFactory(ZeusRenderersFactory(context))
         .setLoadControl(loadControl)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(
@@ -315,7 +319,7 @@ fun StreamPlaybackScreen(
     }
 
     val player = remember(context, stream.streamUrl, userAgent, bufferMode) {
-        createMediaPlayer(context, userAgent, bufferMode)
+        createMediaPlayer(context, userAgent, bufferMode, isLive = true)
     }
     PausePlayerInBackground(player)
 
