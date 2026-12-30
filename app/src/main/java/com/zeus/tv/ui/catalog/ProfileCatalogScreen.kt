@@ -75,6 +75,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -163,12 +164,12 @@ fun ProfileCatalogScreen(
     val categories by repository.getCategoriesByProfile(profile.id).collectAsState(initial = emptyList())
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
-    val wifiStatus by produceState(
-        initialValue = WifiStatus(connected = false, signalLevel = null),
+    val networkStatus by produceState(
+        initialValue = NetworkStatus(NetworkType.NONE, false),
         context
     ) {
         while (true) {
-            value = readWifiStatus(context)
+            value = readNetworkStatus(context)
             delay(10.seconds)
         }
     }
@@ -832,7 +833,7 @@ fun ProfileCatalogScreen(
                                 searchQuery = ""
                             }
                         },
-                        wifiStatus = wifiStatus,
+                        networkStatus = networkStatus,
                         currentTime = currentTime,
                         onProfileClick = onBack,
                         onNotificationsClick = { showNotificationsDialog = true },
@@ -1151,7 +1152,7 @@ private fun TopHeaderBar(
     searchQuery: String,
     onSearchQueryChanged: (String) -> Unit,
     onToggleSearch: () -> Unit,
-    wifiStatus: WifiStatus,
+    networkStatus: NetworkStatus,
     currentTime: String,
     onProfileClick: () -> Unit,
     onNotificationsClick: () -> Unit,
@@ -1226,7 +1227,7 @@ private fun TopHeaderBar(
                 onClick = onNotificationsClick,
                 showBadge = hasUpdate
             )
-            WifiIndicator(status = wifiStatus)
+            NetworkIndicator(status = networkStatus)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2097,10 +2098,20 @@ private val ANIME_KEYWORDS = listOf(
     "pokemon", "animax", "japon"
 )
 
-private data class WifiStatus(val connected: Boolean, val signalLevel: Int?)
+private enum class NetworkType {
+    NONE,
+    WIFI,
+    ETHERNET
+}
+
+private data class NetworkStatus(
+    val type: NetworkType,
+    val connected: Boolean,
+    val signalLevel: Int? = null // Only for WiFi
+)
 
 private enum class HeaderIcon {
-    WIFI,
+    NETWORK, // Dynamic: WiFi/Ethernet/Offline
     CLOCK,
     PROFILE,
     SETTINGS,
@@ -2152,23 +2163,24 @@ private fun HeaderIconButton(
 }
 
 @Composable
-private fun WifiIndicator(status: WifiStatus) {
-    val description = when {
-        !status.connected -> "Wi-Fi desconectado"
-        status.signalLevel == null -> "Wi-Fi conectado"
-        else -> "Wi-Fi, señal ${status.signalLevel + 1} de 5"
+private fun NetworkIndicator(status: NetworkStatus) {
+    val description = when (status.type) {
+        NetworkType.ETHERNET -> if (status.connected) "Conectado por cable (Ethernet)" else "Sin conexión"
+        NetworkType.WIFI -> when {
+            !status.connected -> "Wi-Fi desconectado"
+            status.signalLevel == null -> "Wi-Fi conectado"
+            else -> "Wi-Fi, señal ${status.signalLevel + 1} de 5"
+        }
+        NetworkType.NONE -> "Sin conexión a internet"
     }
+    val tint = if (status.connected) Color(0xFF38BDF8) else Color(0xFF64748B)
     Box(
         modifier = Modifier
             .size(38.dp)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        HeaderIconView(
-            icon = HeaderIcon.WIFI,
-            tint = if (status.connected) Color(0xFF38BDF8) else Color(0xFF64748B),
-            wifiStatus = status
-        )
+        HeaderIconView(icon = HeaderIcon.NETWORK, tint = tint, networkStatus = status)
     }
 }
 
@@ -2176,37 +2188,125 @@ private fun WifiIndicator(status: WifiStatus) {
 private fun HeaderIconView(
     icon: HeaderIcon,
     tint: Color,
-    wifiStatus: WifiStatus? = null
+    networkStatus: NetworkStatus? = null
 ) {
     Canvas(modifier = Modifier.size(18.dp)) {
         scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
             val stroke = Stroke(width = 2f, cap = StrokeCap.Round)
             when (icon) {
-                HeaderIcon.WIFI -> {
-                    val signal = wifiStatus ?: WifiStatus(connected = false, signalLevel = null)
-                    val arcSizes = listOf(20f, 15f, 10f, 5f)
-                    arcSizes.forEachIndexed { index, arcSize ->
-                        val offset = (24f - arcSize) / 2f
-                        drawArc(
-                            color = tint.copy(
-                                alpha = if (
-                                    signal.connected && (signal.signalLevel ?: -1) >= 4 - index
-                                ) 1f else 0.3f
-                            ),
-                            startAngle = 220f,
-                            sweepAngle = 100f,
-                            useCenter = false,
-                            topLeft = Offset(offset, offset),
-                            size = Size(arcSize, arcSize),
-                            style = stroke
-                        )
+                HeaderIcon.NETWORK -> {
+                    val status = networkStatus ?: NetworkStatus(NetworkType.NONE, false)
+                    when (status.type) {
+                        NetworkType.ETHERNET -> {
+                            // Ethernet/cable icon - RJ45 connector
+                            val connected = status.connected
+                            val alpha = if (connected) 1f else 0.3f
+                            // Cable body
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = Offset(6f, 10f),
+                                size = Size(12f, 3f),
+                                style = Fill
+                            )
+                            // Left connector
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = Offset(4f, 9f),
+                                size = Size(3f, 5f),
+                                style = Fill
+                            )
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = Offset(3f, 10f),
+                                size = Size(2f, 3f),
+                                style = Fill
+                            )
+                            // Right connector
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = Offset(19f, 9f),
+                                size = Size(3f, 5f),
+                                style = Fill
+                            )
+                            drawRect(
+                                color = tint.copy(alpha = alpha),
+                                topLeft = Offset(20f, 10f),
+                                size = Size(2f, 3f),
+                                style = Fill
+                            )
+                            // Gold contacts on connectors
+                            if (connected) {
+                                drawRect(
+                                    color = Color(0xFFFFD700).copy(alpha = alpha),
+                                    topLeft = Offset(4.5f, 10.5f),
+                                    size = Size(1.5f, 1.5f),
+                                    style = Fill
+                                )
+                                drawRect(
+                                    color = Color(0xFFFFD700).copy(alpha = alpha),
+                                    topLeft = Offset(19.5f, 10.5f),
+                                    size = Size(1.5f, 1.5f),
+                                    style = Fill
+                                )
+                            }
+                        }
+                        NetworkType.WIFI -> {
+                            val signalLevel = status.signalLevel ?: -1
+                            val connected = status.connected
+                            val arcSizes = listOf(20f, 15f, 10f, 5f)
+                            arcSizes.forEachIndexed { index, arcSize ->
+                                val offset = (24f - arcSize) / 2f
+                                drawArc(
+                                    color = tint.copy(
+                                        alpha = if (
+                                            connected && signalLevel >= 4 - index
+                                        ) 1f else 0.3f
+                                    ),
+                                    startAngle = 220f,
+                                    sweepAngle = 100f,
+                                    useCenter = false,
+                                    topLeft = Offset(offset, offset),
+                                    size = Size(arcSize, arcSize),
+                                    style = stroke
+                                )
+                            }
+                            drawCircle(
+                                color = tint,
+                                radius = 1.5f,
+                                center = Offset(12f, 20f),
+                                alpha = if (connected) 1f else 0.3f
+                            )
+                        }
+                        NetworkType.NONE -> {
+                            // Disconnected/crossed out icon
+                            val arcSizes = listOf(20f, 15f, 10f, 5f)
+                            arcSizes.forEachIndexed { index, arcSize ->
+                                val offset = (24f - arcSize) / 2f
+                                drawArc(
+                                    color = tint.copy(alpha = 0.3f),
+                                    startAngle = 220f,
+                                    sweepAngle = 100f,
+                                    useCenter = false,
+                                    topLeft = Offset(offset, offset),
+                                    size = Size(arcSize, arcSize),
+                                    style = stroke
+                                )
+                            }
+                            drawCircle(
+                                color = tint.copy(alpha = 0.3f),
+                                radius = 1.5f,
+                                center = Offset(12f, 20f)
+                            )
+                            // Cross line
+                            drawLine(
+                                color = tint.copy(alpha = 0.6f),
+                                Offset(4f, 22f),
+                                Offset(20f, 6f),
+                                strokeWidth = 2f,
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
-                    drawCircle(
-                        color = tint,
-                        radius = 1.5f,
-                        center = Offset(12f, 20f),
-                        alpha = if (signal.connected) 1f else 0.3f
-                    )
                 }
                 HeaderIcon.CLOCK -> {
                     drawCircle(color = tint, radius = 9f, center = Offset(12f, 12f), style = stroke)
@@ -2271,43 +2371,51 @@ private fun HeaderIconView(
 }
 
 @Suppress("DEPRECATION")
-private fun readWifiStatus(context: Context): WifiStatus {
+private fun readNetworkStatus(context: Context): NetworkStatus {
     return try {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return WifiStatus(connected = false, signalLevel = null)
+            ?: return NetworkStatus(NetworkType.NONE, false)
         val network = connectivityManager.activeNetwork
-            ?: return WifiStatus(connected = false, signalLevel = null)
+            ?: return NetworkStatus(NetworkType.NONE, false)
         val capabilities = connectivityManager.getNetworkCapabilities(network)
-            ?: return WifiStatus(connected = false, signalLevel = null)
-        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            return WifiStatus(connected = false, signalLevel = null)
+            ?: return NetworkStatus(NetworkType.NONE, false)
+
+        // Check for Ethernet first
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+            return NetworkStatus(NetworkType.ETHERNET, true)
         }
 
-        val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                capabilities.transportInfo as? WifiInfo
-            } catch (_: Throwable) {
+        // Check for WiFi
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    capabilities.transportInfo as? WifiInfo
+                } catch (_: Throwable) {
+                    wifiManager?.connectionInfo
+                }
+            } else {
                 wifiManager?.connectionInfo
             }
-        } else {
-            wifiManager?.connectionInfo
-        }
-        val rssi = wifiInfo?.rssi ?: -127
-        if (rssi <= -127) {
-            return WifiStatus(connected = true, signalLevel = null)
+            val rssi = wifiInfo?.rssi ?: -127
+            if (rssi <= -127) {
+                return NetworkStatus(NetworkType.WIFI, true, null)
+            }
+
+            val level = when {
+                rssi >= -55 -> 4
+                rssi >= -65 -> 3
+                rssi >= -75 -> 2
+                rssi >= -85 -> 1
+                else -> 0
+            }
+            return NetworkStatus(NetworkType.WIFI, true, level)
         }
 
-        val level = when {
-            rssi >= -55 -> 4
-            rssi >= -65 -> 3
-            rssi >= -75 -> 2
-            rssi >= -85 -> 1
-            else -> 0
-        }
-        WifiStatus(connected = true, signalLevel = level)
+        // Other transport (VPN, cellular, etc.) - treat as connected but unknown type
+        return NetworkStatus(NetworkType.NONE, true)
     } catch (_: Throwable) {
-        WifiStatus(connected = false, signalLevel = null)
+        NetworkStatus(NetworkType.NONE, false)
     }
 }
 

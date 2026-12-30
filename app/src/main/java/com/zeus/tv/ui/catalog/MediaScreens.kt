@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -1099,8 +1100,9 @@ fun MediaDetailsScreen(
         createMediaPlayer(context, userAgent, bufferMode)
     }
     PausePlayerInBackground(player)
-    val miniPlayerViewHolder = remember { PlayerViewHolder() }
-    val fullscreenPlayerViewHolder = remember { PlayerViewHolder() }
+    // Shared PlayerView for seamless mini-player ↔ fullscreen transition
+    val sharedPlayerViewHolder = remember { PlayerViewHolder() }
+    var sharedPlayerViewParent by remember { mutableStateOf<ViewGroup?>(null) }
 
     val currentPlayback = if (stream.isSeries) selectedEpisode?.stream ?: episodes.firstOrNull()?.stream else stream
     val streamPosterUrl = stream.thumbnail ?: stream.logo
@@ -1370,10 +1372,9 @@ fun MediaDetailsScreen(
 
             override fun onRenderedFirstFrame() {
                 val renderedInFullscreen = isFullscreen
-                val viewHolder = if (renderedInFullscreen) fullscreenPlayerViewHolder else miniPlayerViewHolder
-                val playerView = viewHolder.view ?: return
+                val playerView = sharedPlayerViewHolder.view ?: return
                 playerView.post {
-                    if (isFullscreen != renderedInFullscreen || viewHolder.view !== playerView) return@post
+                    if (isFullscreen != renderedInFullscreen || sharedPlayerViewHolder.view !== playerView) return@post
                     val shutter = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)
                     val hasRenderedFrame = shutter == null || shutter.visibility != View.VISIBLE
                     if (renderedInFullscreen) {
@@ -1411,7 +1412,7 @@ fun MediaDetailsScreen(
 
     BackHandler {
         if (isFullscreen) {
-            hasRenderedMiniFrame = false
+            // Shared PlayerView keeps video rendered, no need to reset frame flags
             isFullscreen = false
         } else {
             onBack()
@@ -1471,62 +1472,40 @@ fun MediaDetailsScreen(
                     }
                     .focusable()
             ) {
+                // Shared PlayerView for seamless transition - created once, moved between containers
+                val sharedPlayerView = remember(sharedPlayerViewHolder) {
+                    sharedPlayerViewHolder.view ?: createPlayerView(context, player, showControls = false).also {
+                        sharedPlayerViewHolder.view = it
+                    }
+                }
+                // Update player reference and resize mode when they change
+                DisposableEffect(player, fullscreenResizeMode) {
+                    sharedPlayerView.player = player
+                    sharedPlayerView.resizeMode = fullscreenResizeMode
+                    onDispose { }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        createPlayerView(viewContext, player, showControls = false).also {
-                            fullscreenPlayerViewHolder.view = it
+                        // Attach shared view to this container
+                        val parent = sharedPlayerView.parent as? ViewGroup
+                        if (parent != null) {
+                            parent.removeView(sharedPlayerView)
                         }
+                        (viewContext as? ViewGroup)?.addView(sharedPlayerView, ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        ))
+                        sharedPlayerView
                     },
-                    update = {
-                        it.player = player
-                        it.resizeMode = fullscreenResizeMode
+                    update = { view ->
+                        view.player = player
+                        view.resizeMode = fullscreenResizeMode
                     },
-                    onRelease = {
-                        if (fullscreenPlayerViewHolder.view === it) {
-                            fullscreenPlayerViewHolder.view = null
-                        }
-                        it.player = null
-                    }
+                    onRelease = { /* don't release - shared view */ }
                 )
-
-                if (currentPlayback != null && !hasRenderedFullscreenFrame) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF0B0E14)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LayeredPosterImage(
-                            baseUrl = streamPosterUrl,
-                            preferredUrl = detailPosterUrl,
-                            contentDescription = fullscreenTitle,
-                            modifier = Modifier.fillMaxSize(),
-                            alpha = 0.75f,
-                            showFallbackBanner = true
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f))
-                        )
-                        if (playbackError == null) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(42.dp),
-                                color = Color.White,
-                                strokeWidth = 3.dp
-                            )
-                        } else {
-                            Text(
-                                text = playbackError.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.padding(32.dp)
-                            )
-                        }
-                    }
-                } else if (currentPlayback != null && isBuffering) {
+                // No loading overlay - shared PlayerView already has video rendered
+                if (currentPlayback != null && isBuffering) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -1995,7 +1974,7 @@ fun MediaDetailsScreen(
                     // Right Column: Consistent 16:9 Mini Player
                     MiniPlayerBox(
                         player = player,
-                        playerViewHolder = miniPlayerViewHolder,
+                        sharedPlayerViewHolder = sharedPlayerViewHolder,
                         currentPlayback = currentPlayback,
                         posterUrl = streamPosterUrl,
                         detailPosterUrl = detailPosterUrl,
@@ -2006,7 +1985,7 @@ fun MediaDetailsScreen(
                         isLoadingContent = isXtreamSeries && isLoadingEpisodes,
                         onTogglePlay = { togglePlayback() },
                         onEnterFullscreen = {
-                            hasRenderedFullscreenFrame = false
+                            // Shared PlayerView keeps video rendered
                             startPlayback()
                             isFullscreen = true
                         },
@@ -2027,7 +2006,6 @@ fun MediaDetailsScreen(
                         iconText = "⛶",
                         enabled = currentPlayback != null,
                         onClick = {
-                            hasRenderedFullscreenFrame = false
                             startPlayback()
                             isFullscreen = true
                         }
@@ -2201,7 +2179,7 @@ private class PlayerViewHolder {
 @Composable
 private fun MiniPlayerBox(
     player: ExoPlayer,
-    playerViewHolder: PlayerViewHolder,
+    sharedPlayerViewHolder: PlayerViewHolder,
     currentPlayback: Stream?,
     posterUrl: String?,
     detailPosterUrl: String?,
@@ -2212,7 +2190,8 @@ private fun MiniPlayerBox(
     isLoadingContent: Boolean,
     onTogglePlay: () -> Unit,
     onEnterFullscreen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    context: Context = LocalContext.current
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val borderColor = if (isFocused) Color(0xFF3D8AF7) else Color.White.copy(alpha = 0.25f)
@@ -2235,20 +2214,31 @@ private fun MiniPlayerBox(
         border = BorderStroke(borderWidth, borderColor)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            // Shared PlayerView for seamless transition
+            val sharedPlayerView = remember(sharedPlayerViewHolder) {
+                sharedPlayerViewHolder.view ?: createPlayerView(context, player, showControls = false).also {
+                    sharedPlayerViewHolder.view = it
+                }
+            }
+            DisposableEffect(player) {
+                sharedPlayerView.player = player
+                onDispose { }
+            }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { viewContext ->
-                    createPlayerView(viewContext, player, showControls = false).also {
-                        playerViewHolder.view = it
+                    val parent = sharedPlayerView.parent as? ViewGroup
+                    if (parent != null) {
+                        parent.removeView(sharedPlayerView)
                     }
+                    (viewContext as? ViewGroup)?.addView(sharedPlayerView, ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+                    sharedPlayerView
                 },
-                update = { it.player = player },
-                onRelease = {
-                    if (playerViewHolder.view === it) {
-                        playerViewHolder.view = null
-                    }
-                    it.player = null
-                }
+                update = { /* view already configured */ },
+                onRelease = { /* don't release - shared view */ }
             )
 
             if (currentPlayback != null) {
