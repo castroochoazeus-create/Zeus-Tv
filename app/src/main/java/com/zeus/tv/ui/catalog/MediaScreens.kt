@@ -1,6 +1,8 @@
 package com.zeus.tv.ui.catalog
 
 import android.content.Context
+import android.os.SystemClock
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -87,6 +89,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -113,11 +116,43 @@ import com.zeus.tv.repository.SeriesEpisode
 import com.zeus.tv.repository.XTREAM_SERIES_URL_PREFIX
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-private const val MAX_PLAYBACK_RETRIES = 3
 private const val PLAYBACK_START_TIMEOUT_MS = 15_000L
+private const val LIVE_BUFFERING_TIMEOUT_MS = 25_000L
+private const val LIVE_FREEZE_TIMEOUT_MS = 12_000L
+private const val MAX_RECONNECT_DELAY_MS = 8_000L
+private const val MAX_BACKOFF_STEP = 4
+
+private fun reconnectDelayMs(retryCount: Int): Long {
+    if (retryCount <= 0) return 0L
+    val shift = (retryCount - 1).coerceAtMost(MAX_BACKOFF_STEP)
+    return (1_000L shl shift).coerceAtMost(MAX_RECONNECT_DELAY_MS)
+}
+
+private suspend fun awaitStarted(lifecycle: Lifecycle) {
+    if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+    suspendCancellableCoroutine<Unit> { continuation ->
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                when {
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> {
+                        lifecycle.removeObserver(this)
+                        continuation.resumeWith(Result.success(Unit))
+                    }
+                    event == Lifecycle.Event.ON_DESTROY -> {
+                        lifecycle.removeObserver(this)
+                        continuation.cancel()
+                    }
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        continuation.invokeOnCancellation { lifecycle.removeObserver(observer) }
+    }
+}
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 private fun createPlaybackDataSourceFactory(
@@ -180,7 +215,8 @@ internal fun createMediaPlayer(
 }
 
 @Composable
-internal fun PausePlayerInBackground(player: ExoPlayer) {
+internal fun PausePlayerInBackground(player: ExoPlayer?) {
+    if (player == null) return
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, player) {
         var resumeOnStart = false
@@ -218,8 +254,10 @@ fun StreamPlaybackScreen(
     onStreamSelected: (Stream) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var retryCount by remember(stream.streamId) { mutableIntStateOf(0) }
     var playbackAttempt by remember(stream.streamId) { mutableIntStateOf(0) }
+    var reconnectPending by remember(stream.streamId) { mutableStateOf(false) }
     var isBuffering by remember(stream.streamId) { mutableStateOf(true) }
     var hasSignal by remember(stream.streamId) { mutableStateOf(false) }
     var showNoSignal by remember(stream.streamId) { mutableStateOf(false) }
@@ -295,9 +333,22 @@ fun StreamPlaybackScreen(
 
     fun retryPlayback() {
         retryCount = 0
+        reconnectPending = false
         hasSignal = false
         isBuffering = true
         showNoSignal = false
+        playbackAttempt++
+    }
+
+    fun scheduleReconnect() {
+        if (reconnectPending) return
+        reconnectPending = true
+        retryCount = (retryCount + 1).coerceAtMost(6)
+        hasSignal = false
+        isBuffering = true
+        if (retryCount >= 2) {
+            showNoSignal = true
+        }
         playbackAttempt++
     }
 
@@ -313,14 +364,14 @@ fun StreamPlaybackScreen(
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
-                        hasSignal = false
-                        showNoSignal = true
+                        scheduleReconnect()
                     }
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
+                    retryCount = 0
                     hasSignal = true
                     isBuffering = false
                     showNoSignal = false
@@ -328,23 +379,14 @@ fun StreamPlaybackScreen(
             }
 
             override fun onRenderedFirstFrame() {
+                retryCount = 0
                 hasSignal = true
                 isBuffering = false
                 showNoSignal = false
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (retryCount < MAX_PLAYBACK_RETRIES) {
-                    retryCount++
-                    hasSignal = false
-                    isBuffering = true
-                    showNoSignal = false
-                    playbackAttempt++
-                } else {
-                    hasSignal = false
-                    isBuffering = false
-                    showNoSignal = true
-                }
+                scheduleReconnect()
             }
         }
         player.addListener(listener)
@@ -357,32 +399,113 @@ fun StreamPlaybackScreen(
     LaunchedEffect(player, stream.streamUrl, playbackAttempt) {
         val url = stream.streamUrl
         if (url.isBlank() || url.startsWith(XTREAM_SERIES_URL_PREFIX)) {
+            reconnectPending = false
             hasSignal = false
             isBuffering = false
             showNoSignal = true
             return@LaunchedEffect
         }
+        if (playbackAttempt > 0) {
+            delay(reconnectDelayMs(retryCount))
+        }
+        awaitStarted(lifecycle)
         try {
             player.stop()
             player.clearMediaItems()
-            player.setMediaItem(MediaItem.fromUri(url))
+            val mediaItem = MediaItem.Builder()
+                .setUri(url)
+                .apply {
+                    if (stream.isLive) {
+                        setLiveConfiguration(
+                            MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(3_000L)
+                                .setMinPlaybackSpeed(0.95f)
+                                .setMaxPlaybackSpeed(1.05f)
+                                .build()
+                        )
+                    }
+                }
+                .build()
+            player.setMediaItem(mediaItem)
             player.prepare()
             player.playWhenReady = true
             player.play()
+            reconnectPending = false
         } catch (_: Exception) {
-            hasSignal = false
-            isBuffering = false
-            showNoSignal = true
+            reconnectPending = false
+            scheduleReconnect()
         }
     }
 
     LaunchedEffect(player, stream.streamUrl, playbackAttempt) {
         val url = stream.streamUrl
         if (url.isBlank() || url.startsWith(XTREAM_SERIES_URL_PREFIX)) return@LaunchedEffect
+        if (playbackAttempt > 0) {
+            delay(reconnectDelayMs(retryCount))
+        }
         delay(PLAYBACK_START_TIMEOUT_MS)
-        if (!hasSignal) {
+        if (!hasSignal && !reconnectPending) {
             isBuffering = false
             showNoSignal = true
+        }
+    }
+
+    LaunchedEffect(player, stream.streamUrl) {
+        val url = stream.streamUrl
+        if (url.isBlank() || url.startsWith(XTREAM_SERIES_URL_PREFIX)) return@LaunchedEffect
+        var previousState = player.playbackState
+        var lastPosition = player.currentPosition
+        var lastProgressAt = SystemClock.elapsedRealtime()
+        var bufferingSince = if (previousState == Player.STATE_BUFFERING) lastProgressAt else null
+        while (true) {
+            delay(2.seconds)
+            val now = SystemClock.elapsedRealtime()
+            if (!player.playWhenReady || reconnectPending) {
+                previousState = player.playbackState
+                lastPosition = player.currentPosition
+                lastProgressAt = now
+                bufferingSince = null
+                continue
+            }
+            if (player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                lastPosition = player.currentPosition
+                lastProgressAt = now
+                bufferingSince = null
+                previousState = player.playbackState
+                continue
+            }
+            val state = player.playbackState
+            val position = player.currentPosition
+            when (state) {
+                Player.STATE_BUFFERING -> {
+                    val startedAt = bufferingSince
+                    if (previousState != Player.STATE_BUFFERING || startedAt == null) {
+                        bufferingSince = now
+                    } else if (now - startedAt >= LIVE_BUFFERING_TIMEOUT_MS) {
+                        bufferingSince = null
+                        scheduleReconnect()
+                    }
+                }
+                Player.STATE_READY -> {
+                    bufferingSince = null
+                    if (previousState != Player.STATE_READY) {
+                        lastPosition = position
+                        lastProgressAt = now
+                    } else if (position != lastPosition) {
+                        lastPosition = position
+                        lastProgressAt = now
+                    } else if (now - lastProgressAt >= LIVE_FREEZE_TIMEOUT_MS) {
+                        lastProgressAt = now
+                        scheduleReconnect()
+                    }
+                }
+                else -> {
+                    bufferingSince = null
+                    lastPosition = position
+                    lastProgressAt = now
+                }
+            }
+            previousState = state
         }
     }
 
@@ -475,16 +598,14 @@ fun StreamPlaybackScreen(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { viewContext ->
-                PlayerView(viewContext).apply {
-                    this.player = player
-                    useController = false
-                    keepScreenOn = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    isFocusable = false
-                }
+                createPlayerView(viewContext, player, showControls = false)
             },
             update = {
                 it.player = player
+                it.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            },
+            onRelease = {
+                it.player = null
             }
         )
 
@@ -991,14 +1112,30 @@ fun MediaDetailsScreen(
     }
     val latestCurrentPlayback by rememberUpdatedState(currentPlayback)
 
-    fun savePlaybackProgress() {
+    fun savePlaybackProgress(commit: Boolean = false) {
         val playback = latestCurrentPlayback ?: return
         if (!hasUserStartedPlayback || player.playbackState == Player.STATE_IDLE) return
 
         val position = player.currentPosition
-        playbackProgressPreferences.edit {
+        playbackProgressPreferences.edit(commit = commit) {
             putLong(lastPlaybackKey, playback.streamId)
             if (position > 0L) putLong(positionKey(playback.streamId), position)
+        }
+    }
+
+    val savePlaybackProgressOnStop by rememberUpdatedState(newValue = {
+        savePlaybackProgress(commit = true)
+    })
+    val playbackLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(playbackLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+                savePlaybackProgressOnStop()
+            }
+        }
+        playbackLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            playbackLifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -1262,7 +1399,7 @@ fun MediaDetailsScreen(
         }
         player.addListener(listener)
         onDispose {
-            savePlaybackProgress()
+            savePlaybackProgress(commit = true)
             player.removeListener(listener)
             player.release()
         }
@@ -2535,12 +2672,15 @@ internal fun createPlayerView(
     player: ExoPlayer,
     showControls: Boolean = true
 ): PlayerView =
-    PlayerView(context).apply {
+    (LayoutInflater.from(context).inflate(R.layout.view_player, null) as PlayerView).apply {
         this.player = player
         useController = showControls
         keepScreenOn = true
         isFocusable = showControls
         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        setShutterBackgroundColor(android.graphics.Color.BLACK)
+        setKeepContentOnPlayerReset(false)
+        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
     }
 
 private fun findActivity(context: Context): android.app.Activity? {

@@ -58,7 +58,7 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.TAG_NAME }}
           body: |
-            Versión inicial.
+            Se corrigieron los cierres inesperados de la app y la calidad de la imagen de los canales en pantalla completa.
           files: app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

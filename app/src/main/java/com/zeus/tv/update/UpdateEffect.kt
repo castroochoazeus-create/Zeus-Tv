@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun UpdateEffect(repoOwner: String, repoName: String) {
@@ -17,6 +18,11 @@ fun UpdateEffect(repoOwner: String, repoName: String) {
     }
 
     LaunchedEffect(updateManager) {
-        updateManager.checkAndNotifyIfUpdate()
+        try {
+            updateManager.checkAndNotifyIfUpdate()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+        }
     }
 }

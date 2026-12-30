@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +95,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -111,6 +116,7 @@ import com.zeus.tv.update.UpdateCheckResult
 import com.zeus.tv.update.UpdateConfig
 import com.zeus.tv.update.UpdateInstallResult
 import com.zeus.tv.update.UpdateManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -131,6 +137,14 @@ private enum class CatalogSection(val title: String) {
     FAVORITES("FAVORITOS"),
     SEARCH("BUSCAR")
 }
+
+private val PreviewPlayerHeight = 360.dp
+private val ChannelRowHeight = 48.dp
+private val ChannelRowSpacing = 4.dp
+private const val VisibleChannelRows = 6
+private val ChannelListHeight =
+    ChannelRowHeight * VisibleChannelRows.toFloat() +
+        ChannelRowSpacing * (VisibleChannelRows - 1).toFloat()
 
 @Composable
 fun ProfileCatalogScreen(
@@ -218,12 +232,29 @@ fun ProfileCatalogScreen(
     }
     val lastStreamKey = "last_stream_profile_${profile.id}"
     val lastCategoryKey = "last_category_profile_${profile.id}"
+    val lastSectionKey = "last_section_profile_${profile.id}"
+    val lastLiveStreamKey = "last_live_stream_profile_${profile.id}"
 
     var selectedSectionName by rememberSaveable(profile.id) {
-        mutableStateOf(CatalogSection.TV.name)
+        val savedSection = lastStatePreferences.getString(lastSectionKey, null)
+        val restoredSection = CatalogSection.entries.firstOrNull {
+            it.name == savedSection && it != CatalogSection.SEARCH
+        }?.name
+        mutableStateOf(restoredSection ?: CatalogSection.TV.name)
+    }
+    var lastLiveStreamId by rememberSaveable(profile.id) {
+        val saved = lastStatePreferences.getLong(lastLiveStreamKey, -1L)
+        mutableStateOf<Long?>(if (saved != -1L) saved else null)
     }
     var selectedStreamId by rememberSaveable(profile.id) {
-        val saved = lastStatePreferences.getLong(lastStreamKey, -1L)
+        val savedSection = lastStatePreferences.getString(lastSectionKey, null)
+        val saved = if (savedSection == CatalogSection.TV.name) {
+            lastStatePreferences.getLong(lastLiveStreamKey, -1L)
+                .takeIf { it != -1L }
+                ?: lastStatePreferences.getLong(lastStreamKey, -1L)
+        } else {
+            lastStatePreferences.getLong(lastStreamKey, -1L)
+        }
         mutableStateOf<Long?>(if (saved != -1L) saved else null)
     }
     var selectedCategoryId by rememberSaveable(profile.id) {
@@ -239,14 +270,45 @@ fun ProfileCatalogScreen(
     var isLoadingMovieDetails by remember { mutableStateOf(false) }
     var movieDetailsError by remember { mutableStateOf<String?>(null) }
     var movieDetailsRetry by remember { mutableStateOf(0) }
-    var isLoading by remember(profile.id) { mutableStateOf(false) }
+    var isLoading by remember(profile.id) { mutableStateOf(true) }
     var errorMessage by remember(profile.id) { mutableStateOf<String?>(null) }
 
-    fun saveLastState(streamId: Long?, categoryId: Long?) {
-        lastStatePreferences.edit {
-            if (streamId != null) putLong(lastStreamKey, streamId)
-            if (categoryId != null && categoryId != 0L) putLong(lastCategoryKey, categoryId)
+    fun saveLastState(
+        streamId: Long?,
+        categoryId: Long?,
+        sectionName: String,
+        liveStreamId: Long?,
+        commit: Boolean = false
+    ) {
+        val persistedSectionName = if (sectionName == CatalogSection.SEARCH.name) {
+            CatalogSection.TV.name
+        } else {
+            sectionName
         }
+        lastStatePreferences.edit(commit = commit) {
+            if (streamId != null) putLong(lastStreamKey, streamId) else remove(lastStreamKey)
+            if (categoryId != null && categoryId != 0L) {
+                putLong(lastCategoryKey, categoryId)
+            } else {
+                remove(lastCategoryKey)
+            }
+            putString(lastSectionKey, persistedSectionName)
+            if (liveStreamId != null) {
+                putLong(lastLiveStreamKey, liveStreamId)
+            } else {
+                remove(lastLiveStreamKey)
+            }
+        }
+    }
+
+    fun saveCurrentLastState(commit: Boolean = false) {
+        saveLastState(
+            streamId = selectedStreamId,
+            categoryId = selectedCategoryId,
+            sectionName = selectedSectionName,
+            liveStreamId = lastLiveStreamId,
+            commit = commit
+        )
     }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -254,8 +316,20 @@ fun ProfileCatalogScreen(
 
     val selectedSection = CatalogSection.entries.firstOrNull { it.name == selectedSectionName } ?: CatalogSection.TV
 
-    LaunchedEffect(selectedSection) {
-        selectedCategoryId = null
+    val saveLastStateOnStop by rememberUpdatedState(newValue = {
+        saveCurrentLastState(commit = true)
+    })
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                saveLastStateOnStop()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     suspend fun refreshCatalog() {
@@ -269,6 +343,10 @@ fun ProfileCatalogScreen(
             errorMessage = "El proveedor devolvió un catálogo con un formato no válido."
         } catch (_: IllegalArgumentException) {
             errorMessage = "Revisa la URL y las credenciales de este perfil."
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            errorMessage = "No se pudo actualizar el catálogo. Inténtalo de nuevo."
         } finally {
             isLoading = false
         }
@@ -287,6 +365,10 @@ fun ProfileCatalogScreen(
                 notificationsServerError = "El servidor devolvió una respuesta no válida."
             } catch (_: IllegalArgumentException) {
                 notificationsServerError = "Revisa la URL y los datos del perfil."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notificationsServerError = "No se pudo consultar el servidor."
             } finally {
                 isLoadingServerNotifications = false
             }
@@ -296,6 +378,10 @@ fun ProfileCatalogScreen(
         isCheckingUpdate = true
         try {
             updateCheckResult = updateManager.checkForUpdate()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            updateCheckResult = UpdateCheckResult.Failed
         } finally {
             isCheckingUpdate = false
         }
@@ -313,6 +399,10 @@ fun ProfileCatalogScreen(
             seriesError = "El proveedor devolvió episodios con un formato no válido."
         } catch (_: IllegalArgumentException) {
             seriesError = "No se pudo identificar esta serie en el proveedor."
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            seriesError = "No se pudieron cargar los episodios."
         } finally {
             isLoadingEpisodes = false
         }
@@ -392,20 +482,78 @@ fun ProfileCatalogScreen(
         }
     }
 
-    val activePreviewStream = remember(sectionStreams, selectedStreamId) {
-        sectionStreams.firstOrNull { it.streamId == selectedStreamId } ?: sectionStreams.firstOrNull()
+    LaunchedEffect(selectedSection, selectedCategoryId, sectionStreams) {
+        val categoryId = selectedCategoryId
+        if (categoryId != null && sectionStreams.isNotEmpty() &&
+            sectionStreams.none { it.categoryId == categoryId }
+        ) {
+            selectedCategoryId = null
+            saveCurrentLastState()
+        }
     }
 
-    val previewPlayer = remember(profile.id, userAgent, bufferMode) {
-        createMediaPlayer(context, userAgent, bufferMode)
+    val isMediaLibrarySection = selectedSection == CatalogSection.MOVIES ||
+        selectedSection == CatalogSection.SERIES ||
+        selectedSection == CatalogSection.EXPLORAR
+
+    val activePreviewStream = remember(
+        sectionStreams,
+        selectedSection,
+        selectedStreamId,
+        lastLiveStreamId,
+        isLoading,
+        isMediaLibrarySection
+    ) {
+        if (selectedSection == CatalogSection.FEATURED || isMediaLibrarySection) {
+            null
+        } else {
+            val preferredStreamId = if (selectedSection == CatalogSection.TV) {
+                lastLiveStreamId ?: selectedStreamId
+            } else {
+                selectedStreamId
+            }
+            val selectedStream = preferredStreamId?.let { id ->
+                sectionStreams.firstOrNull { it.streamId == id }
+            }
+            when {
+                selectedStream != null -> selectedStream
+                preferredStreamId != null && isLoading -> null
+                else -> sectionStreams.firstOrNull()
+            }
+        }
+    }
+
+    LaunchedEffect(selectedSection, activePreviewStream?.streamId) {
+        val previewStream = activePreviewStream
+        if (selectedSection == CatalogSection.TV && previewStream != null && previewStream.isLive) {
+            var changed = false
+            if (lastLiveStreamId != previewStream.streamId) {
+                lastLiveStreamId = previewStream.streamId
+                changed = true
+            }
+            if (selectedStreamId != previewStream.streamId) {
+                selectedStreamId = previewStream.streamId
+                changed = true
+            }
+            if (changed) {
+                saveCurrentLastState()
+            }
+        }
+    }
+
+    val isPreviewPlayerEnabled = playingStream == null && selectedDetails == null &&
+        !showSettingsScreen && selectedSection != CatalogSection.FEATURED && !isMediaLibrarySection
+    val previewPlayer = remember(profile.id, userAgent, bufferMode, isPreviewPlayerEnabled) {
+        if (isPreviewPlayerEnabled) createMediaPlayer(context, userAgent, bufferMode) else null
     }
     PausePlayerInBackground(previewPlayer)
 
     DisposableEffect(previewPlayer) {
         onDispose {
-            previewPlayer.release()
+            previewPlayer?.release()
         }
     }
+    var previewPreparedStreamId by remember(previewPlayer) { mutableStateOf<Long?>(null) }
 
     var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
 
@@ -418,6 +566,11 @@ fun ProfileCatalogScreen(
             searchQuery = ""
         } else if (selectedSection != CatalogSection.TV) {
             selectedSectionName = CatalogSection.TV.name
+            selectedCategoryId = null
+            if (lastLiveStreamId != null) {
+                selectedStreamId = lastLiveStreamId
+            }
+            saveCurrentLastState()
         } else {
             showExitConfirmation = true
         }
@@ -461,10 +614,13 @@ fun ProfileCatalogScreen(
 
     fun selectStream(stream: Stream) {
         selectedStreamId = stream.streamId
+        if (stream.isLive) {
+            lastLiveStreamId = stream.streamId
+        }
         if (stream.categoryId != 0L) {
             selectedCategoryId = stream.categoryId
         }
-        saveLastState(stream.streamId, stream.categoryId.takeIf { it != 0L } ?: selectedCategoryId)
+        saveCurrentLastState()
         if (stream.isMovie || stream.isSeries) {
             selectedDetails = stream
             movieDetails = null
@@ -490,34 +646,44 @@ fun ProfileCatalogScreen(
     val activePlayback = playingStream
     val activeDetails = selectedDetails
 
-    LaunchedEffect(activePlayback, activeDetails, showSettingsScreen, showNotificationsDialog) {
-        if (activePlayback != null || activeDetails != null || showSettingsScreen || showNotificationsDialog) {
-            previewPlayer.pause()
-        } else {
-            if (activePreviewStream != null) {
-                previewPlayer.playWhenReady = true
+    LaunchedEffect(
+        previewPlayer,
+        activePreviewStream?.streamId,
+        activePreviewStream?.streamUrl,
+        activePlayback,
+        activeDetails,
+        showSettingsScreen,
+        showNotificationsDialog,
+        selectedSection,
+        isMediaLibrarySection
+    ) {
+        val player = previewPlayer ?: return@LaunchedEffect
+        val streamToPlay = activePreviewStream
+        val previewBlocked = activePlayback != null || activeDetails != null ||
+            showSettingsScreen || showNotificationsDialog
+        val previewAllowed = !previewBlocked &&
+            selectedSection != CatalogSection.FEATURED && !isMediaLibrarySection
+        when {
+            streamToPlay != null && previewAllowed -> {
+                if (previewPreparedStreamId != streamToPlay.streamId) {
+                    player.stop()
+                    player.clearMediaItems()
+                    player.setMediaItem(MediaItem.fromUri(streamToPlay.streamUrl))
+                    player.prepare()
+                    previewPreparedStreamId = streamToPlay.streamId
+                }
+                player.playWhenReady = true
+            }
+            previewBlocked -> {
+                player.pause()
+            }
+            else -> {
+                player.stop()
+                player.clearMediaItems()
+                previewPreparedStreamId = null
             }
         }
     }
-
-    LaunchedEffect(activePreviewStream?.streamId) {
-        val streamToPlay = activePreviewStream
-        if (streamToPlay != null && activePlayback == null && activeDetails == null) {
-            previewPlayer.stop()
-            previewPlayer.clearMediaItems()
-            val mediaItem = MediaItem.fromUri(streamToPlay.streamUrl)
-            previewPlayer.setMediaItem(mediaItem)
-            previewPlayer.prepare()
-            previewPlayer.playWhenReady = true
-        } else if (streamToPlay == null) {
-            previewPlayer.stop()
-            previewPlayer.clearMediaItems()
-        }
-    }
-
-    val isMediaLibrarySection = selectedSection == CatalogSection.MOVIES ||
-        selectedSection == CatalogSection.SERIES ||
-        selectedSection == CatalogSection.EXPLORAR
 
     if (activePlayback != null) {
         StreamPlaybackScreen(
@@ -529,10 +695,13 @@ fun ProfileCatalogScreen(
             onBack = { playingStream = null },
             onStreamSelected = { newStream ->
                 selectedStreamId = newStream.streamId
+                if (newStream.isLive) {
+                    lastLiveStreamId = newStream.streamId
+                }
                 if (newStream.categoryId != 0L) {
                     selectedCategoryId = newStream.categoryId
                 }
-                saveLastState(newStream.streamId, newStream.categoryId.takeIf { it != 0L } ?: selectedCategoryId)
+                saveCurrentLastState()
                 playingStream = newStream
             }
         )
@@ -626,7 +795,10 @@ fun ProfileCatalogScreen(
             selectedCategoryId = selectedCategoryId,
             isLoading = isLoading,
             errorMessage = errorMessage,
-            onCategorySelected = { selectedCategoryId = it },
+            onCategorySelected = { newCategoryId ->
+                selectedCategoryId = newCategoryId
+                saveCurrentLastState()
+            },
             onSelectStream = { selectStream(it) },
             onRefresh = { coroutineScope.launch { refreshCatalog() } }
         )
@@ -676,7 +848,7 @@ fun ProfileCatalogScreen(
                         CenterPlayerPreviewBox(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(360.dp)
+                                .height(PreviewPlayerHeight)
                                 .onFocusChanged { isPlayerFocused = it.hasFocus || it.isFocused },
                             activeStream = activePreviewStream,
                             player = previewPlayer,
@@ -692,7 +864,7 @@ fun ProfileCatalogScreen(
                         RightChannelListSidebar(
                             modifier = Modifier
                                 .width(250.dp)
-                                .fillMaxHeight(),
+                                .height(PreviewPlayerHeight),
                             sectionTitle = selectedSection.title,
                             streams = sectionStreams,
                             selectedStreamId = activePreviewStream?.streamId,
@@ -703,7 +875,13 @@ fun ProfileCatalogScreen(
                             onStreamFocused = { stream ->
                                 if (selectedStreamId != stream.streamId) {
                                     selectedStreamId = stream.streamId
-                                    saveLastState(stream.streamId, stream.categoryId.takeIf { it != 0L })
+                                    if (stream.isLive) {
+                                        lastLiveStreamId = stream.streamId
+                                    }
+                                    if (stream.categoryId != 0L) {
+                                        selectedCategoryId = stream.categoryId
+                                    }
+                                    saveCurrentLastState()
                                 }
                             },
                             onStreamSelected = { stream ->
@@ -726,7 +904,14 @@ fun ProfileCatalogScreen(
                     LeftNavSidebar(
                         selectedSection = selectedSection,
                         onSectionSelected = { section ->
-                            selectedSectionName = section.name
+                            if (section != selectedSection) {
+                                selectedSectionName = section.name
+                                selectedCategoryId = null
+                                if (section == CatalogSection.TV && lastLiveStreamId != null) {
+                                    selectedStreamId = lastLiveStreamId
+                                }
+                                saveCurrentLastState()
+                            }
                             if (section != CatalogSection.SEARCH) {
                                 isSearchMode = false
                                 searchQuery = ""
@@ -758,21 +943,28 @@ fun ProfileCatalogScreen(
                     coroutineScope.launch {
                         isInstallingUpdate = true
                         updateInstallMessage = null
-                        when (updateManager.downloadAndInstall(info)) {
-                            UpdateInstallResult.INSTALL_STARTED -> {
-                                updateInstallMessage = "Abriendo el instalador del sistema…"
+                        try {
+                            when (updateManager.downloadAndInstall(info)) {
+                                UpdateInstallResult.INSTALL_STARTED -> {
+                                    updateInstallMessage = "Abriendo el instalador del sistema…"
+                                }
+                                UpdateInstallResult.PERMISSION_REQUIRED -> {
+                                    updateInstallMessage = "Activa \"Instalar apps desconocidas\" para Zeus TV y vuelve a intentarlo."
+                                }
+                                UpdateInstallResult.DOWNLOAD_FAILED -> {
+                                    updateInstallMessage = "No se pudo descargar la actualización."
+                                }
+                                UpdateInstallResult.INSTALL_FAILED -> {
+                                    updateInstallMessage = "No se pudo iniciar la instalación."
+                                }
                             }
-                            UpdateInstallResult.PERMISSION_REQUIRED -> {
-                                updateInstallMessage = "Activa \"Instalar apps desconocidas\" para Zeus TV y vuelve a intentarlo."
-                            }
-                            UpdateInstallResult.DOWNLOAD_FAILED -> {
-                                updateInstallMessage = "No se pudo descargar la actualización."
-                            }
-                            UpdateInstallResult.INSTALL_FAILED -> {
-                                updateInstallMessage = "No se pudo iniciar la instalación."
-                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            updateInstallMessage = "No se pudo iniciar la actualización."
+                        } finally {
+                            isInstallingUpdate = false
                         }
-                        isInstallingUpdate = false
                     }
                 }
             )
@@ -1118,6 +1310,9 @@ private fun CenterPlayerPreviewBox(
                     },
                     update = { playerView ->
                         playerView.player = player
+                    },
+                    onRelease = { playerView ->
+                        playerView.player = null
                     }
                 )
             } else {
@@ -1319,6 +1514,20 @@ private fun RightChannelListSidebar(
     onFavoriteToggle: (Stream) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val listState = rememberLazyListState()
+    var didScrollToInitialSelection by remember { mutableStateOf(false) }
+
+    LaunchedEffect(streams, selectedStreamId) {
+        if (!didScrollToInitialSelection && streams.isNotEmpty()) {
+            val initialIndex = streams
+                .indexOfFirst { it.streamId == selectedStreamId }
+                .takeIf { it >= 0 }
+                ?: 0
+            listState.scrollToItem(initialIndex)
+            didScrollToInitialSelection = true
+        }
+    }
+
     Surface(
         modifier = modifier.clip(RoundedCornerShape(16.dp)),
         color = Color.Transparent
@@ -1326,12 +1535,13 @@ private fun RightChannelListSidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(vertical = 12.dp, horizontal = 10.dp)
+                .padding(vertical = 8.dp, horizontal = 10.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .height(28.dp)
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1350,16 +1560,26 @@ private fun RightChannelListSidebar(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             when {
                 isLoading && streams.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ChannelListHeight),
+                        contentAlignment = Alignment.Center
+                    ) {
                         CircularProgressIndicator(color = Color(0xFF1E6AFF))
                     }
                 }
                 errorMessage != null && streams.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ChannelListHeight),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1371,7 +1591,12 @@ private fun RightChannelListSidebar(
                     }
                 }
                 streams.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ChannelListHeight),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1382,9 +1607,14 @@ private fun RightChannelListSidebar(
                     }
                 }
                 else -> {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ChannelListHeight)
+                    ) {
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(ChannelRowSpacing),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(streams, key = Stream::streamId) { stream ->
@@ -1440,7 +1670,7 @@ private fun TvChannelCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(ChannelRowHeight)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .then(border)

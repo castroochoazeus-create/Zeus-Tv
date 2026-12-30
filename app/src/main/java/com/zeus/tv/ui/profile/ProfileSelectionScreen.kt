@@ -81,16 +81,17 @@ fun ProfileSelectionScreen(
     onUserAgentChanged: (String) -> Unit,
     onAppearanceChanged: (Boolean) -> Unit
 ) {
-    val profiles by repository.getAllProfiles().collectAsState(initial = emptyList())
+    val profilesState by repository.getAllProfiles().collectAsState(initial = null)
+    val profiles = profilesState.orEmpty()
     val coroutineScope = rememberCoroutineScope()
     var showAddProfileDialog by rememberSaveable { mutableStateOf(false) }
     var openedProfile by remember { mutableStateOf<Profile?>(null) }
     var hasAutoLaunched by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(profiles) {
-        if (!hasAutoLaunched && profiles.isNotEmpty() && openedProfile == null) {
-            delay(250)
-            val activeProfile = profiles.firstOrNull { it.isActive } ?: profiles.firstOrNull()
+    LaunchedEffect(profilesState) {
+        val loadedProfiles = profilesState ?: return@LaunchedEffect
+        if (!hasAutoLaunched && loadedProfiles.isNotEmpty() && openedProfile == null) {
+            val activeProfile = loadedProfiles.firstOrNull { it.isActive } ?: loadedProfiles.firstOrNull()
             if (activeProfile != null) {
                 hasAutoLaunched = true
                 repository.setActiveProfile(activeProfile.id)
@@ -138,6 +139,11 @@ fun ProfileSelectionScreen(
             onAppearanceChanged = onAppearanceChanged,
             onProfileUpdated = { openedProfile = it }
         )
+    } else if (profilesState == null) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {}
     } else {
         Box(modifier = Modifier.fillMaxSize()) {
             ProfileSelectionContent(
@@ -287,7 +293,11 @@ private fun ProfileSelectionContent(
 }
 
 private fun appVersion(context: android.content.Context): String =
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Desconocida"
+    try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Desconocida"
+    } catch (_: Exception) {
+        "Desconocida"
+    }
 
 @Composable
 private fun ProfileCard(profile: Profile, onClick: () -> Unit) {

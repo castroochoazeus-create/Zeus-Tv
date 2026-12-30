@@ -118,6 +118,8 @@ fun SettingsScreen(
             connectionError = "El servidor devolvió información con un formato no válido."
         } catch (_: IllegalArgumentException) {
             connectionError = "Revisa la URL y los datos del perfil."
+        } catch (_: Exception) {
+            connectionError = "No se pudo consultar la información de la cuenta."
         } finally {
             isLoadingConnection = false
         }

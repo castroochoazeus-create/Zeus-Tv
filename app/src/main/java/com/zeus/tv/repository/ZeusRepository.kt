@@ -156,19 +156,7 @@ class ZeusRepository(
         val catalog = if (profile.isM3U) {
             loadM3uCatalog(profile)
         } else {
-            loadXtreamCatalog(profile) { liveStreams, liveCategories ->
-                if (liveStreams.isNotEmpty()) {
-                    database.withTransaction {
-                        streamDao.deleteLiveStreamsByProfile(profile.id)
-                        if (liveCategories.isNotEmpty()) {
-                            categoryDao.insertCategories(liveCategories)
-                        }
-                    }
-                    liveStreams.chunked(500).forEach { chunk ->
-                        streamDao.insertStreams(chunk)
-                    }
-                }
-            }
+            loadXtreamCatalog(profile)
         }
         val preservedStreams = if (catalog.failedSections.isEmpty()) {
             emptyList()
@@ -192,10 +180,10 @@ class ZeusRepository(
             streamDao.deleteStreamsByProfile(profile.id)
             categoryDao.deleteCategoriesByProfile(profile.id)
             if (allCategories.isNotEmpty()) categoryDao.insertCategories(allCategories)
-        }
-        if (allStreams.isNotEmpty()) {
-            allStreams.chunked(500).forEach { chunk ->
-                streamDao.insertStreams(chunk)
+            if (allStreams.isNotEmpty()) {
+                allStreams.chunked(500).forEach { chunk ->
+                    streamDao.insertStreams(chunk)
+                }
             }
         }
         allStreams
@@ -396,10 +384,7 @@ class ZeusRepository(
         return CatalogData(streams, categories.values.toList())
     }
 
-    private suspend fun loadXtreamCatalog(
-        profile: Profile,
-        onLiveReady: suspend (List<Stream>, List<Category>) -> Unit = { _, _ -> }
-    ): CatalogData {
+    private suspend fun loadXtreamCatalog(profile: Profile): CatalogData {
         val baseUrl = normalizeXtreamBaseUrl(profile.serverUrl)
         if (profile.username.isBlank() || profile.password.isBlank()) {
             throw IllegalArgumentException("Xtream username and password are required")
@@ -418,6 +403,8 @@ class ZeusRepository(
                 } catch (error: SerializationException) {
                     lastError = error
                 } catch (error: IOException) {
+                    lastError = error
+                } catch (error: Exception) {
                     lastError = error
                 }
                 if (attempt < CATALOG_SECTION_ATTEMPTS - 1) {
@@ -471,12 +458,6 @@ class ZeusRepository(
                 streamUrl = streamUrl,
                 isLive = true
             )
-        }
-
-        if (CatalogStreamType.LIVE !in failedSections &&
-            (liveStreams.isNotEmpty() || liveCategoryEntities.isNotEmpty())
-        ) {
-            onLiveReady(liveStreams, liveCategoryEntities)
         }
 
         val movies = loadSection(CatalogStreamType.MOVIES, "get_vod_streams", XtreamJson::decodeMovies)
